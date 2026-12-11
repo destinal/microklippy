@@ -345,6 +345,8 @@ pub struct Printer {
     pub allow_unported: bool,
     /// The planning core's own inbox (for standard input's lines).
     pub self_sender: Option<Sender<FromMotion>>,
+    /// configfile's status, kept while no further option is read
+    pub cfg_status_cache: Option<(usize, mkl_jinja::Value)>,
 }
 
 impl Printer {
@@ -421,6 +423,7 @@ impl Printer {
             echo_output: false,
             allow_unported: false,
             self_sender: None,
+            cfg_status_cache: None,
         }
     }
 
@@ -1365,7 +1368,7 @@ impl Printer {
             let m = match r {
                 Ok(m) => m,
                 Err(e) => {
-                    if now() - start > 5 * HOST_HZ {
+                    if now() - start > 50 * HOST_HZ || self.kx.exit.is_some() {
                         return Err(format!("mcu '{}': Timeout on connect ({e})", self.mcus[mcu].name));
                     }
                     continue;

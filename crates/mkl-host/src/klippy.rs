@@ -578,7 +578,7 @@ impl Printer {
                 let rd = dict_get(&res, &f).unwrap_or(Value::None);
                 // compared as Python compares the two values (named tuples by their items)
                 let changed = match dict_get(&last, &f) {
-                    Some(l) => to_json(&l) != to_json(&rd),
+                    Some(l) => !value_eq(&l, &rd),
                     None => !matches!(rd, Value::None),
                 };
                 if is_query || changed {
@@ -736,5 +736,24 @@ pub fn py_json_dumps(v: &serde_json::Value) -> String {
         }
         serde_json::Value::Array(a) => format!("[{}]", a.iter().map(py_json_dumps).collect::<Vec<_>>().join(", ")),
         other => to_json(&from_serde(other)),
+    }
+}
+
+/// Python's == on status values: named tuples by their items, dictionaries and lists deeply.
+pub fn value_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Obj(x), Value::Obj(y)) => match (x.items(), y.items()) {
+            (Some(p), Some(q)) => p.len() == q.len() && p.iter().zip(q.iter()).all(|(u, v)| value_eq(u, v)),
+            _ => std::rc::Rc::ptr_eq(x, y),
+        },
+        (Value::List(x), Value::List(y)) | (Value::Tuple(x), Value::Tuple(y)) => {
+            std::rc::Rc::ptr_eq(x, y) || (x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| value_eq(u, v)))
+        }
+        (Value::Dict(x), Value::Dict(y)) => {
+            std::rc::Rc::ptr_eq(x, y)
+                || (x.len() == y.len()
+                    && x.iter().zip(y.iter()).all(|((k1, v1), (k2, v2))| mkl_jinja::value::py_eq(k1, k2) && value_eq(v1, v2)))
+        }
+        _ => mkl_jinja::value::py_eq(a, b),
     }
 }

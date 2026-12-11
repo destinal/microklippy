@@ -69,7 +69,18 @@ impl Printer {
                 let (msg, st) = self.state_message();
                 return Some(dict(vec![("state", Value::from(st.name())), ("state_message", Value::from(msg))]));
             }
-            "configfile" => return Some(self.configfile_status()),
+            "configfile" => {
+                // the same value while no new option has been read (Klippy keeps it built)
+                let n = self.cfg.accessed_count();
+                if let Some((k, v)) = &self.cfg_status_cache {
+                    if *k == n {
+                        return Some(v.clone());
+                    }
+                }
+                let v = self.configfile_status();
+                self.cfg_status_cache = Some((n, v.clone()));
+                return Some(v);
+            }
             "toolhead" => {
                 let homed: String = ['x', 'y', 'z']
                     .iter()

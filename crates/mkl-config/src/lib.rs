@@ -197,6 +197,11 @@ impl Config {
         }
     }
 
+    /// How many options have been read (changes when a new one is).
+    pub fn accessed_count(&self) -> usize {
+        self.access.borrow().len()
+    }
+
     /// The values read, by section in reading order.
     pub fn accessed(&self) -> Vec<((String, String), Typed)> {
         self.access.borrow().clone()
