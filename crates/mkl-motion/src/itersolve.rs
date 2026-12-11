@@ -37,7 +37,11 @@ impl StepSink for StepCompress {
 
 const SEEK_TIME_RESET: f32 = 0.000100;
 /// A guess this close to the step position (mm) is the step.
-const DIST_TOL: f32 = 0.000_000_1;
+const DIST_TOL: f32 = 0.000_000_5;
+/// ... at any speed, this close (mm) is the step.
+const DIST_TOL_FINE: f32 = 0.000_000_02;
+/// The largest error in a step's time the distance tolerance may make (s).
+const STEP_TIME_TOL: f32 = 0.000_000_05;
 /// Smallest bracket (s), at least a few float32 steps of the time.
 const TIME_TOL: f32 = 0.000_000_05;
 
@@ -492,7 +496,12 @@ impl Stepper {
             g_t = next_time;
             g_p = self.calc_position(tq, i, next_time, r);
             let guess_dist = g_p - target;
-            if guess_dist.abs() > DIST_TOL {
+            // close enough: within DIST_TOL and, at the speed the last two guesses show, within
+            // STEP_TIME_TOL of the step's time (a slow stepper turns a small distance into a long time)
+            let slope = (g_p - og_p) / (g_t - og_t);
+            let close = guess_dist.abs() <= DIST_TOL_FINE
+                || (guess_dist.abs() <= DIST_TOL && guess_dist.abs() <= STEP_TIME_TOL * slope.abs());
+            if !close {
                 let rel_dist = if sdir { guess_dist } else { -guess_dist };
                 if rel_dist > 0.0 {
                     if have_bracket && og_t <= low_time {
