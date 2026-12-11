@@ -18,7 +18,9 @@ pub struct StepperSync {
 impl StepperSync {
     /// `move_num`: the board's move_count less the slots other objects reserve.
     pub fn new(move_num: usize) -> Self {
-        StepperSync { move_clocks: vec![0; move_num.max(1)] }
+        StepperSync {
+            move_clocks: vec![0; move_num.max(1)],
+        }
     }
 
     fn heap_replace(&mut self, req_clock: u64) {

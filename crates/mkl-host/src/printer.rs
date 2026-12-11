@@ -1,0 +1,1387 @@
+// The planning core's view of the printer: the objects printer.cfg makes,
+// the configuration each board is sent, and the conversation with the
+// motion core.
+//
+// The objects, their order and the commands they configure follow
+// Klipper's klippy/mcu.py, klippy/stepper.py, klippy/extras/heaters.py,
+// klippy/extras/fan.py, klippy/extras/stepper_enable.py,
+// klippy/extras/adc_temperature.py and klippy/kinematics (Copyright (C)
+// 2016-2024 Kevin O'Connor <kevin@koconnor.net>), GPLv3, so that a board
+// receives the same configuration from microklippy as from Klipper.
+
+use crate::clock::now;
+use crate::motion::MotionIn;
+use crate::msgs::*;
+use crate::wirelog::WireLog;
+use mkl_config::pins::{parse_pin, Aliases};
+use mkl_config::thermistor::{builtin, Thermistor};
+use mkl_config::Config;
+use mkl_motion::lookahead::{Limits, LookAhead};
+use mkl_motion::trapq::{mm64_to_pos, Pos};
+use mkl_proto::{Dictionary, Msg};
+use mkl_time::{ms, HOST_HZ};
+use std::collections::VecDeque;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub type PResult<T> = Result<T, String>;
+
+/// zlib's CRC-32, as Klipper checks a board's configuration with.
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// Python's int(x): towards zero.
+fn pyint(x: f64) -> i64 {
+    x as i64
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Cb {
+    Stepper(usize),
+    DigitalOut(usize),
+    Pwm(usize),
+    Adc(usize),
+    Endstop(usize),
+    Trsync(usize),
+}
+
+pub struct Mcu {
+    pub name: String,
+    pub board: BoardId,
+    pub dict: Arc<Dictionary>,
+    pub freq: f64,
+    pub oid_count: u32,
+    pub callbacks: Vec<Cb>,
+    pub config_cmds: Vec<String>,
+    pub restart_cmds: Vec<String>,
+    pub init_cmds: Vec<String>,
+    pub reserved_move_slots: usize,
+    pub max_stepper_error: f64,
+    pub aliases: Aliases,
+    pub serial: String,
+    pub baud: u32,
+    pub move_count: usize,
+}
+
+impl Mcu {
+    fn create_oid(&mut self) -> u8 {
+        self.oid_count += 1;
+        (self.oid_count - 1) as u8
+    }
+
+    /// seconds_to_clock(): int(time * CLOCK_FREQ).
+    pub fn seconds_to_clock(&self, s: f64) -> i64 {
+        pyint(s * self.freq)
+    }
+
+    /// The pin a configuration names, with aliases resolved.
+    fn pin(&self, p: &str) -> PResult<String> {
+        Ok(self.aliases.resolve(p)?.to_string())
+    }
+}
+
+pub struct StepperObj {
+    pub name: String,
+    pub mcu: usize,
+    pub oid: u8,
+    pub step_pin: String,
+    pub dir_pin: String,
+    pub invert_step: bool,
+    pub invert_dir: bool,
+    pub rotation_distance: f64,
+    pub steps_per_rotation: i64,
+    pub step_pulse_duration: Option<f64>,
+    pub axis: usize,
+    pub enable: Option<usize>,
+    /// Index in the motion core's steppers.
+    pub motion: usize,
+}
+
+impl StepperObj {
+    pub fn step_dist(&self) -> f64 {
+        self.rotation_distance / self.steps_per_rotation as f64
+    }
+
+    pub fn rd_pm(&self) -> i64 {
+        mm64_to_pos(self.rotation_distance)
+    }
+}
+
+pub struct DigitalOutObj {
+    pub mcu: usize,
+    pub pin: String,
+    pub invert: bool,
+    pub start_value: bool,
+    pub shutdown_value: bool,
+    pub max_duration: f64,
+    pub oid: Option<u8>,
+    pub queue: Queue,
+    pub shared_enable: bool,
+    /// Index of the motion core's enable pin.
+    pub motion: usize,
+}
+
+#[allow(dead_code)] // mcu: for several boards (phase 2)
+pub struct PwmObj {
+    pub mcu: usize,
+    pub pin: String,
+    pub invert: bool,
+    pub cycle_time: f64,
+    pub hardware: bool,
+    pub start_value: f64,
+    pub shutdown_value: f64,
+    pub max_duration: f64,
+    pub oid: Option<u8>,
+    pub queue: Queue,
+    pub last_clock: u64,
+    pub pwm_max: f64,
+}
+
+pub struct AdcObj {
+    pub mcu: usize,
+    pub pin: String,
+    pub sample_time: f64,
+    pub sample_count: i64,
+    pub min_sample: f64,
+    pub max_sample: f64,
+    pub range_check_count: i64,
+    pub report_time: f64,
+    pub oid: Option<u8>,
+    pub inv_max_adc: f64,
+    pub report_clock: i64,
+    /// Last reading (0..1) and the heater it feeds.
+    pub last_value: f64,
+}
+
+pub struct EndstopObj {
+    pub mcu: usize,
+    pub pin: String,
+    pub pullup: i32,
+    pub invert: bool,
+    pub oid: u8,
+    pub trsyncs: Vec<usize>,
+    pub name: String,
+    pub rest_ticks: i64,
+}
+
+pub struct TrsyncObj {
+    pub mcu: usize,
+    pub oid: u8,
+    pub queue: Queue,
+    pub steppers: Vec<usize>,
+}
+
+#[allow(dead_code)] // pwm and limits: for heater control (phase 2)
+pub struct HeaterObj {
+    pub name: String,
+    pub adc: usize,
+    pub pwm: usize,
+    pub sensor: Thermistor,
+    pub min_temp: f64,
+    pub max_temp: f64,
+    pub target: f64,
+    pub last_temp: f64,
+}
+
+pub struct Rail {
+    pub steppers: Vec<usize>,
+    pub endstops: Vec<(usize, String)>,
+    pub position_endstop: f64,
+    pub position_min: f64,
+    pub position_max: f64,
+    pub homing_speed: f64,
+    pub second_homing_speed: f64,
+    pub homing_retract_speed: f64,
+    pub homing_retract_dist: f64,
+    pub homing_positive_dir: bool,
+}
+
+/// The toolhead's planning half (the motion core keeps the timeline).
+#[allow(dead_code)] // the limits as configured: SET_VELOCITY_LIMIT (phase 2)
+pub struct ToolheadPlan {
+    pub commanded_pos: [Pos; 4],
+    pub lim: Limits,
+    pub max_velocity: f64,
+    pub max_accel: f64,
+    pub square_corner_velocity: f64,
+    pub min_cruise_ratio: f64,
+    pub lookahead: LookAhead,
+    pub special_queuing_state: &'static str,
+    pub need_check_pause: Option<u64>,
+    pub check_stall_time: u64,
+    pub print_stall: u64,
+    pub max_z_velocity: f64,
+    pub max_z_accel: f64,
+    /// Axis limits (min, max) in mm; min > max: not homed.
+    pub limits: [(f64, f64); 3],
+    /// When the lookahead must be flushed (the priming and flush timers).
+    pub priming_at: Option<u64>,
+}
+
+pub struct Printer {
+    pub cfg: Config,
+    pub mcus: Vec<Mcu>,
+    pub steppers: Vec<StepperObj>,
+    pub douts: Vec<DigitalOutObj>,
+    pub pwms: Vec<PwmObj>,
+    pub adcs: Vec<AdcObj>,
+    pub endstops: Vec<EndstopObj>,
+    pub trsyncs: Vec<TrsyncObj>,
+    pub heaters: Vec<HeaterObj>,
+    pub fans: Vec<usize>,
+    pub rails: Vec<Rail>,
+    pub extruder_stepper: Option<usize>,
+    pub th: ToolheadPlan,
+    // talking to motion
+    pub to_motion: Sender<MotionIn>,
+    pub from_motion: Receiver<FromMotion>,
+    pub shared: Arc<Mutex<Shared>>,
+    inbox: VecDeque<FromMotion>,
+    next_notify: u64,
+    next_token: u64,
+    next_queue: usize,
+    pub triggered: Option<u8>,
+    pub drip_done: Option<bool>,
+    pub shutdown: Option<String>,
+    pub log: Option<Arc<Mutex<WireLog>>>,
+    /// The last homing move's steppers: (stepper, start position, trigger position).
+    pub homing_positions: Vec<(usize, i64, i64)>,
+    pub last_query_receive: u64,
+}
+
+impl Printer {
+    pub fn new(
+        cfg: Config,
+        to_motion: Sender<MotionIn>,
+        from_motion: Receiver<FromMotion>,
+        shared: Arc<Mutex<Shared>>,
+    ) -> PResult<Self> {
+        let max_velocity = cfg.get_f64("printer", "max_velocity", None)?;
+        let max_accel = cfg.get_f64("printer", "max_accel", None)?;
+        let mut min_cruise_ratio = cfg.get_opt_f64("printer", "minimum_cruise_ratio")?;
+        if min_cruise_ratio.is_none() {
+            min_cruise_ratio = Some(match cfg.get_opt_f64("printer", "max_accel_to_decel")? {
+                Some(a2d) => 1. - (a2d / max_accel).min(1.),
+                None => 0.5,
+            });
+        }
+        let min_cruise_ratio = min_cruise_ratio.unwrap();
+        let scv = cfg.get_f64("printer", "square_corner_velocity", Some(5.))?;
+        let max_z_velocity = cfg.get_f64("printer", "max_z_velocity", Some(max_velocity))?;
+        let max_z_accel = cfg.get_f64("printer", "max_z_accel", Some(max_accel))?;
+        let lim = Limits::new(max_velocity as f32, max_accel as f32, scv as f32, min_cruise_ratio as f32);
+        let mut lookahead = LookAhead::new();
+        lookahead.set_flush_time(2.0); // BUFFER_TIME_HIGH
+        Ok(Printer {
+            cfg,
+            mcus: Vec::new(),
+            steppers: Vec::new(),
+            douts: Vec::new(),
+            pwms: Vec::new(),
+            adcs: Vec::new(),
+            endstops: Vec::new(),
+            trsyncs: Vec::new(),
+            heaters: Vec::new(),
+            fans: Vec::new(),
+            rails: Vec::new(),
+            extruder_stepper: None,
+            th: ToolheadPlan {
+                commanded_pos: [0; 4],
+                lim,
+                max_velocity,
+                max_accel,
+                square_corner_velocity: scv,
+                min_cruise_ratio,
+                lookahead,
+                special_queuing_state: "NeedPrime",
+                need_check_pause: None,
+                check_stall_time: 0,
+                print_stall: 0,
+                max_z_velocity,
+                max_z_accel,
+                limits: [(1.0, -1.0); 3],
+                priming_at: None,
+            },
+            to_motion,
+            from_motion,
+            shared,
+            inbox: VecDeque::new(),
+            next_notify: 1,
+            next_token: 1,
+            next_queue: 1,
+            triggered: None,
+            drip_done: None,
+            shutdown: None,
+            log: None,
+            homing_positions: Vec::new(),
+            last_query_receive: 0,
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // the motion core
+
+    pub fn motion(&self, c: ToMotion) {
+        let _ = self.to_motion.send(MotionIn::Cmd(c));
+    }
+
+    pub fn note(&self, text: &str) {
+        if let Some(l) = &self.log {
+            l.lock().unwrap().note(now(), text);
+        }
+    }
+
+    fn alloc_queue(&mut self, mcu: usize) -> Queue {
+        let id = self.next_queue;
+        self.next_queue += 1;
+        self.motion(ToMotion::AllocQueue {
+            board: self.mcus[mcu].board,
+            id,
+        });
+        Queue::Own(id)
+    }
+
+    /// Handles what needs no waiter; returns messages someone may wait for.
+    fn route(&mut self, m: FromMotion) -> Option<FromMotion> {
+        match &m {
+            FromMotion::Msg { board, msg, .. } => match msg.name() {
+                "analog_in_state" => {
+                    self.handle_analog(*board, msg);
+                    None
+                }
+                "stats" => None,
+                "shutdown" | "is_shutdown" => {
+                    let mcu = self
+                        .mcus
+                        .iter()
+                        .find(|x| x.board == *board)
+                        .map(|x| x.name.clone())
+                        .unwrap_or_default();
+                    let id = msg.int("static_string_id");
+                    let dict = self.mcus.iter().find(|x| x.board == *board).map(|x| x.dict.clone());
+                    let why = dict
+                        .and_then(|d| d.enum_name("static_string_id", id).map(|s| s.to_string()))
+                        .unwrap_or_else(|| msg.to_text());
+                    let prefix = if msg.name() == "is_shutdown" { "Previous MCU" } else { "MCU" };
+                    self.shutdown = Some(format!("{prefix} '{mcu}' shutdown: {why}"));
+                    eprintln!("!! {}", self.shutdown.as_ref().unwrap());
+                    None
+                }
+                "#output" => {
+                    eprintln!("mcu: {}", msg.to_text());
+                    None
+                }
+                _ => Some(m),
+            },
+            FromMotion::Triggered { reason } => {
+                self.triggered = Some(*reason);
+                None
+            }
+            FromMotion::DripDone { triggered } => {
+                self.drip_done = Some(*triggered);
+                None
+            }
+            FromMotion::Warning(w) => {
+                eprintln!("warning: {w}");
+                None
+            }
+            FromMotion::Error(e) => {
+                eprintln!("!! {e}");
+                if self.shutdown.is_none() {
+                    self.shutdown = Some(e.clone());
+                }
+                None
+            }
+            _ => Some(m),
+        }
+    }
+
+    /// Waits until `want` takes a message (or the time runs out); other
+    /// messages are handled or kept for later waiters.
+    pub fn wait_for<T>(&mut self, timeout: u64, mut want: impl FnMut(&mut Self, &FromMotion) -> Option<T>) -> Option<T> {
+        // first what is already in hand
+        let mut i = 0;
+        while i < self.inbox.len() {
+            let m = self.inbox.remove(i).unwrap();
+            if let Some(t) = want(self, &m) {
+                return Some(t);
+            }
+            self.inbox.insert(i, m);
+            i += 1;
+        }
+        let deadline = now() + timeout;
+        loop {
+            let t = now();
+            if t >= deadline {
+                return None;
+            }
+            let m = match self.from_motion.recv_timeout(Duration::from_nanos(deadline - t)) {
+                Ok(m) => m,
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => return None,
+            };
+            let Some(m) = self.route(m) else {
+                if let Some(t) = want(self, &FromMotion::Error(String::new())) {
+                    // a routed message may be what the caller waits for (a trigger, a drip's end)
+                    return Some(t);
+                }
+                continue;
+            };
+            if let Some(t) = want(self, &m) {
+                return Some(t);
+            }
+            self.inbox.push_back(m);
+            if self.inbox.len() > 1000 {
+                self.inbox.pop_front();
+            }
+        }
+    }
+
+    /// Lets time pass while handling what comes in.
+    pub fn pause(&mut self, dt: u64) {
+        let _ = self.wait_for(dt, |_, _| None::<()>);
+        // keep the inbox from holding stale board messages
+        self.inbox
+            .retain(|m| !matches!(m, FromMotion::Msg { .. } | FromMotion::Ack { .. }));
+    }
+
+    /// The motion core's state once everything sent before has been done.
+    pub fn sync(&mut self, stepper_query: Option<(usize, u64)>) -> MotionState {
+        let token = self.next_token;
+        self.next_token += 1;
+        self.motion(ToMotion::Sync { token, stepper_query });
+        self.wait_for(10 * HOST_HZ, |_, m| match m {
+            FromMotion::Reply { token: t, state } if *t == token => Some(*state),
+            _ => None,
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn send(&mut self, mcu: usize, data: Vec<u8>, min_clock: u64, req_clock: u64, queue: Queue) {
+        let board = self.mcus[mcu].board;
+        self.motion(ToMotion::Send {
+            board,
+            data,
+            min_clock,
+            req_clock,
+            queue,
+            notify: 0,
+        });
+    }
+
+    pub fn send_text(&mut self, mcu: usize, text: &str) -> PResult<()> {
+        let data = self.mcus[mcu].dict.encode_text(text).map_err(|e| e.to_string())?;
+        self.send(mcu, data, 0, 0, Queue::Default);
+        Ok(())
+    }
+
+    /// Sends a command and waits for its response, retrying as
+    /// serialhdl.SerialRetryCommand does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn query(
+        &mut self,
+        mcu: usize,
+        data: Vec<u8>,
+        resp: &str,
+        oid: Option<i64>,
+        queue: Queue,
+        min_clock: u64,
+        req_clock: u64,
+    ) -> PResult<Msg> {
+        let board = self.mcus[mcu].board;
+        let mut retries = 5;
+        let mut delay = ms(10);
+        loop {
+            let notify = self.next_notify;
+            self.next_notify += 1;
+            let sent_at = now();
+            self.motion(ToMotion::Send {
+                board,
+                data: data.clone(),
+                min_clock,
+                req_clock,
+                queue,
+                notify,
+            });
+            let resp_s = resp.to_string();
+            let matches = |b: BoardId, msg: &Msg, rt: u64| {
+                b == board && msg.name() == resp_s && rt >= sent_at && oid.is_none_or(|o| msg.int("oid") == o)
+            };
+            let mut found: Option<(Msg, u64)> = None;
+            // until the command is acknowledged; the answer usually comes in the same block
+            let acked = self.wait_for(5 * HOST_HZ, |_, m| match m {
+                FromMotion::Ack { notify: n, .. } if *n == notify => Some(()),
+                FromMotion::Msg {
+                    board: b,
+                    msg,
+                    receive_time,
+                    ..
+                } if matches(*b, msg, *receive_time) => {
+                    if found.is_none() {
+                        found = Some((msg.clone(), *receive_time));
+                    }
+                    None
+                }
+                _ => None,
+            });
+            if acked.is_none() {
+                return Err(format!("Timeout on wait for '{resp}' response"));
+            }
+            if found.is_none() {
+                // what arrived with the acknowledgement is already queued
+                found = self.wait_for(ms(2), |_, m| match m {
+                    FromMotion::Msg {
+                        board: b,
+                        msg,
+                        receive_time,
+                        ..
+                    } if matches(*b, msg, *receive_time) => Some((msg.clone(), *receive_time)),
+                    _ => None,
+                });
+            }
+            if let Some((m, rt)) = found {
+                self.last_query_receive = rt;
+                return Ok(m);
+            }
+            if retries == 0 {
+                return Err(format!("Unable to obtain '{resp}' response"));
+            }
+            self.pause(delay);
+            retries -= 1;
+            delay *= 2;
+        }
+    }
+
+    pub fn query_text(&mut self, mcu: usize, text: &str, resp: &str, oid: Option<i64>) -> PResult<Msg> {
+        let data = self.mcus[mcu].dict.encode_text(text).map_err(|e| e.to_string())?;
+        self.query(mcu, data, resp, oid, Queue::Default, 0, 0)
+    }
+
+    // ------------------------------------------------------------------
+    // time
+
+    /// estimated_print_time() of the main board at host tick t.
+    pub fn est_print_time(&self, t: u64) -> u64 {
+        let s = self.shared.lock().unwrap();
+        match s.est {
+            Some(e) if s.mcu_freq > 0 => {
+                let clock = e.clock_at(t).max(0) as u128;
+                (clock * HOST_HZ as u128 / s.mcu_freq as u128) as u64
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn print_time_to_clock(&self, mcu: usize, pt: u64) -> u64 {
+        (pt as u128 * self.mcus[mcu].freq as u128 / HOST_HZ as u128) as u64
+    }
+
+    pub fn clock_to_print_time(&self, mcu: usize, clock: u64) -> u64 {
+        (clock as u128 * HOST_HZ as u128 / self.mcus[mcu].freq as u128) as u64
+    }
+
+    pub fn clock32_to_clock64(&self, mcu: usize, clock32: u32) -> u64 {
+        // near the clock the board has now
+        let pt = self.est_print_time(now());
+        let last = self.print_time_to_clock(mcu, pt);
+        let diff = clock32.wrapping_sub(last as u32) as i32 as i64;
+        (last as i64 + diff) as u64
+    }
+
+    // ------------------------------------------------------------------
+    // building the objects (Klippy._read_config's order)
+
+    pub fn build(&mut self, serial_override: &[(String, String)]) -> PResult<()> {
+        // [mcu] and [mcu NAME]
+        let mut mcu_sections: Vec<String> = vec!["mcu".to_string()];
+        for s in self.cfg.prefix_sections("mcu ") {
+            mcu_sections.push(s.name.clone());
+        }
+        if !self.cfg.has_section("mcu") {
+            return Err("Section 'mcu' must be specified".into());
+        }
+        for (i, sec) in mcu_sections.iter().enumerate() {
+            let name = sec.strip_prefix("mcu ").unwrap_or(sec).to_string();
+            let mut serial = self.cfg.get_str(sec, "serial")?;
+            if let Some((_, o)) = serial_override.iter().find(|(n, _)| *n == name) {
+                serial = o.clone();
+            }
+            let baud = self.cfg.get_i64(sec, "baud", Some(250000))? as u32;
+            let max_stepper_error = self.cfg.get_f64(sec, "max_stepper_error", Some(0.000025))?;
+            let _ = self.cfg.get(sec, "restart_method");
+            self.mcus.push(Mcu {
+                name,
+                board: i,
+                dict: Arc::new(Dictionary::default_messages()),
+                freq: 0.,
+                oid_count: 0,
+                callbacks: Vec::new(),
+                config_cmds: Vec::new(),
+                restart_cmds: Vec::new(),
+                init_cmds: Vec::new(),
+                reserved_move_slots: 0,
+                max_stepper_error,
+                aliases: Aliases::default(),
+                serial,
+                baud,
+                move_count: 0,
+            });
+        }
+        if self.mcus.len() > 1 {
+            return Err("phase 1 of microklippy drives one board ([mcu]) only".into());
+        }
+        // board_pins aliases apply to every object, wherever the section is
+        if let Some(a) = self.cfg.get("board_pins", "aliases") {
+            let a = a.to_string();
+            for m in self.mcus.iter_mut() {
+                m.aliases.add(&a)?;
+            }
+            let _ = self.cfg.get("board_pins", "mcu");
+        }
+        // sections in file order: those that are modules of their own
+        let names: Vec<String> = self.cfg.sections.iter().map(|s| s.name.clone()).collect();
+        for name in &names {
+            let module = name.split_whitespace().next().unwrap_or("");
+            match module {
+                "heater_bed" => {
+                    let h = self.setup_heater(name)?;
+                    let _ = h;
+                }
+                "fan" => self.setup_fan(name)?,
+                "stepper_x" | "stepper_y" | "stepper_z" | "extruder" | "printer" | "mcu" | "board_pins" => {}
+                "virtual_sdcard"
+                | "pause_resume"
+                | "display_status"
+                | "respond"
+                | "gcode_macro"
+                | "idle_timeout"
+                | "save_variables"
+                | "exclude_object"
+                | "force_move"
+                | "gcode_arcs"
+                | "firmware_retraction"
+                | "skew_correction"
+                | "include" => {
+                    // modules with no board objects: nothing for the boards
+                    if let Some(s) = self.cfg.sections.iter().find(|s| &s.name == name) {
+                        let keys: Vec<String> = s.options.iter().map(|o| o.0.clone()).collect();
+                        for k in keys {
+                            let _ = self.cfg.get(name, &k);
+                        }
+                    }
+                }
+                _ => eprintln!("microklippy: section [{name}] is not supported yet; skipped"),
+            }
+        }
+        // the toolhead: kinematics, then the extruder
+        let kin = self.cfg.get_str("printer", "kinematics")?;
+        if kin != "cartesian" {
+            return Err(format!(
+                "phase 1 of microklippy supports cartesian kinematics only, not '{kin}'"
+            ));
+        }
+        for (axis, n) in ["x", "y", "z"].iter().enumerate() {
+            self.lookup_rail(&format!("stepper_{n}"), axis)?;
+        }
+        if self.cfg.has_section("extruder") {
+            self.setup_heater("extruder")?;
+            let s = self.printer_stepper("extruder", 3)?;
+            self.extruder_stepper = Some(s);
+            for k in [
+                "nozzle_diameter",
+                "filament_diameter",
+                "pressure_advance",
+                "max_extrude_only_distance",
+                "max_extrude_cross_section",
+            ] {
+                let _ = self.cfg.get("extruder", k);
+            }
+        }
+        Ok(())
+    }
+
+    fn mcu_of(&self, chip: &str) -> PResult<usize> {
+        self.mcus
+            .iter()
+            .position(|m| m.name == chip)
+            .ok_or_else(|| format!("Unknown pin chip name '{chip}'"))
+    }
+
+    fn setup_digital_out(&mut self, pin_desc: &str, share_enable: bool) -> PResult<usize> {
+        let p = parse_pin(pin_desc, true, false)?;
+        let mcu = self.mcu_of(&p.chip)?;
+        if share_enable {
+            if let Some(i) = self
+                .douts
+                .iter()
+                .position(|d| d.shared_enable && d.mcu == mcu && d.pin == p.pin)
+            {
+                return Ok(i);
+            }
+        }
+        self.douts.push(DigitalOutObj {
+            mcu,
+            pin: p.pin,
+            invert: p.invert,
+            start_value: p.invert,
+            shutdown_value: p.invert,
+            max_duration: 2.,
+            oid: None,
+            queue: Queue::Default,
+            shared_enable: share_enable,
+            motion: 0,
+        });
+        let i = self.douts.len() - 1;
+        self.mcus[mcu].callbacks.push(Cb::DigitalOut(i));
+        Ok(i)
+    }
+
+    fn setup_pwm(&mut self, pin_desc: &str) -> PResult<usize> {
+        let p = parse_pin(pin_desc, true, false)?;
+        let mcu = self.mcu_of(&p.chip)?;
+        self.pwms.push(PwmObj {
+            mcu,
+            pin: p.pin,
+            invert: p.invert,
+            cycle_time: 0.100,
+            hardware: false,
+            start_value: if p.invert { 1. } else { 0. },
+            shutdown_value: if p.invert { 1. } else { 0. },
+            max_duration: 2.,
+            oid: None,
+            queue: Queue::Default,
+            last_clock: 0,
+            pwm_max: 0.,
+        });
+        let i = self.pwms.len() - 1;
+        self.mcus[mcu].callbacks.push(Cb::Pwm(i));
+        Ok(i)
+    }
+
+    fn setup_adc(&mut self, pin_desc: &str) -> PResult<usize> {
+        let p = parse_pin(pin_desc, false, false)?;
+        let mcu = self.mcu_of(&p.chip)?;
+        self.adcs.push(AdcObj {
+            mcu,
+            pin: p.pin,
+            sample_time: 0.,
+            sample_count: 0,
+            min_sample: 0.,
+            max_sample: 1.,
+            range_check_count: 0,
+            report_time: 0.,
+            oid: None,
+            inv_max_adc: 0.,
+            report_clock: 0,
+            last_value: 0.,
+        });
+        let i = self.adcs.len() - 1;
+        self.mcus[mcu].callbacks.push(Cb::Adc(i));
+        Ok(i)
+    }
+
+    /// heaters.setup_heater(): the sensor, then the heater's pin.
+    fn setup_heater(&mut self, sec: &str) -> PResult<usize> {
+        let sensor_type = self.cfg.get_str(sec, "sensor_type")?;
+        let params = builtin(&sensor_type).ok_or_else(|| format!("Unknown temperature sensor '{sensor_type}'"))?;
+        let pullup = self.cfg.get_f64(sec, "pullup_resistor", Some(4700.))?;
+        let inline = self.cfg.get_f64(sec, "inline_resistor", Some(0.))?;
+        let sensor = Thermistor::new(pullup, inline, params);
+        let sensor_pin = self.cfg.get_str(sec, "sensor_pin")?;
+        let adc = self.setup_adc(&sensor_pin)?;
+        // adc_temperature: report every 0.3 s, 8 samples 1 ms apart, range checked 4 times
+        self.adcs[adc].report_time = 0.300;
+        let min_temp = self.cfg.get_f64(sec, "min_temp", None)?;
+        let max_temp = self.cfg.get_f64(sec, "max_temp", None)?;
+        let a = [sensor.calc_adc(min_temp), sensor.calc_adc(max_temp)];
+        {
+            let o = &mut self.adcs[adc];
+            o.sample_time = 0.001;
+            o.sample_count = 8;
+            o.min_sample = a[0].min(a[1]);
+            o.max_sample = a[0].max(a[1]);
+            o.range_check_count = 4;
+        }
+        for k in [
+            "min_extrude_temp",
+            "max_power",
+            "smooth_time",
+            "control",
+            "pid_kp",
+            "pid_ki",
+            "pid_kd",
+            "max_delta",
+            "gcode_id",
+        ] {
+            let _ = self.cfg.get(sec, k);
+        }
+        let heater_pin = self.cfg.get_str(sec, "heater_pin")?;
+        let pwm = self.setup_pwm(&heater_pin)?;
+        let cycle = self.cfg.get_f64(sec, "pwm_cycle_time", Some(0.100))?;
+        self.pwms[pwm].cycle_time = cycle;
+        self.pwms[pwm].max_duration = 5.0; // MAX_HEAT_TIME
+        self.heaters.push(HeaterObj {
+            name: sec.to_string(),
+            adc,
+            pwm,
+            sensor,
+            min_temp,
+            max_temp,
+            target: 0.,
+            last_temp: 0.,
+        });
+        Ok(self.heaters.len() - 1)
+    }
+
+    fn setup_fan(&mut self, sec: &str) -> PResult<()> {
+        let max_power = self.cfg.get_f64(sec, "max_power", Some(1.))?;
+        let _ = self.cfg.get_f64(sec, "kick_start_time", Some(0.1))?;
+        let _ = self.cfg.get_f64(sec, "off_below", Some(0.))?;
+        let cycle_time = self.cfg.get_f64(sec, "cycle_time", Some(0.010))?;
+        let hardware = self.cfg.get_bool(sec, "hardware_pwm", Some(false))?.unwrap_or(false);
+        let shutdown_speed = self.cfg.get_f64(sec, "shutdown_speed", Some(0.))?;
+        let pin = self.cfg.get_str(sec, "pin")?;
+        let pwm = self.setup_pwm(&pin)?;
+        let p = &mut self.pwms[pwm];
+        p.max_duration = 0.;
+        p.cycle_time = cycle_time;
+        p.hardware = hardware;
+        let shutdown_power = shutdown_speed.min(max_power).max(0.);
+        // setup_start_value(0., shutdown_power)
+        let (mut sv, mut shv): (f64, f64) = (0., shutdown_power);
+        if p.invert {
+            sv = 1. - sv;
+            shv = 1. - shv;
+        }
+        p.start_value = sv.clamp(0., 1.);
+        p.shutdown_value = shv.clamp(0., 1.);
+        if self.cfg.get(sec, "enable_pin").is_some() {
+            return Err("fan enable_pin is not supported yet".into());
+        }
+        self.fans.push(pwm);
+        Ok(())
+    }
+
+    /// stepper.PrinterStepper(): the stepper, then its enable pin.
+    fn printer_stepper(&mut self, sec: &str, axis: usize) -> PResult<usize> {
+        let step = parse_pin(&self.cfg.get_str(sec, "step_pin")?, true, false)?;
+        let dir = parse_pin(&self.cfg.get_str(sec, "dir_pin")?, true, false)?;
+        let rotation_distance = self.cfg.get_f64(sec, "rotation_distance", None)?;
+        let microsteps = self.cfg.get_i64(sec, "microsteps", None)?;
+        let full_steps = self.cfg.get_i64(sec, "full_steps_per_rotation", Some(200))?;
+        if full_steps % 4 != 0 {
+            return Err(format!("full_steps_per_rotation invalid in section '{sec}'"));
+        }
+        if self.cfg.get(sec, "gear_ratio").is_some() {
+            return Err(format!("gear_ratio in [{sec}] is not supported yet"));
+        }
+        let step_pulse_duration = self.cfg.get_opt_f64(sec, "step_pulse_duration")?;
+        let mcu = self.mcu_of(&step.chip)?;
+        if dir.chip != step.chip {
+            return Err("Stepper dir pin must be on same mcu as step pin".into());
+        }
+        let oid = self.mcus[mcu].create_oid();
+        self.steppers.push(StepperObj {
+            name: sec.to_string(),
+            mcu,
+            oid,
+            step_pin: step.pin,
+            dir_pin: dir.pin,
+            invert_step: step.invert,
+            invert_dir: dir.invert,
+            rotation_distance,
+            steps_per_rotation: full_steps * microsteps,
+            step_pulse_duration,
+            axis,
+            enable: None,
+            motion: 0,
+        });
+        let si = self.steppers.len() - 1;
+        self.mcus[mcu].callbacks.push(Cb::Stepper(si));
+        // stepper_enable.register_stepper()
+        if let Some(en) = self.cfg.get(sec, "enable_pin").map(|s| s.to_string()) {
+            let d = self.setup_digital_out(&en, true)?;
+            self.douts[d].max_duration = 0.;
+            self.steppers[si].enable = Some(d);
+        }
+        Ok(si)
+    }
+
+    /// stepper.PrinterRail() for one axis.
+    fn lookup_rail(&mut self, sec: &str, axis: usize) -> PResult<()> {
+        if !self.cfg.has_section(sec) {
+            return Err(format!("Section '{sec}' must be specified"));
+        }
+        let si = self.printer_stepper(sec, axis)?;
+        let endstop_pin = self.cfg.get_str(sec, "endstop_pin")?;
+        let p = parse_pin(&endstop_pin, true, true)?;
+        if p.pin == "virtual_endstop" {
+            return Err("virtual endstops (probes, sensorless homing) are not supported yet".into());
+        }
+        let mcu = self.mcu_of(&p.chip)?;
+        // MCU_endstop: its oid, then its trsync's
+        let oid = self.mcus[mcu].create_oid();
+        self.endstops.push(EndstopObj {
+            mcu,
+            pin: p.pin.clone(),
+            pullup: p.pullup,
+            invert: p.invert,
+            oid,
+            trsyncs: Vec::new(),
+            name: sec.trim_start_matches("stepper_").to_string(),
+            rest_ticks: 0,
+        });
+        let ei = self.endstops.len() - 1;
+        self.mcus[mcu].callbacks.push(Cb::Endstop(ei));
+        let toid = self.mcus[mcu].create_oid();
+        let q = self.alloc_queue(mcu);
+        self.trsyncs.push(TrsyncObj {
+            mcu,
+            oid: toid,
+            queue: q,
+            steppers: vec![si],
+        });
+        let ti = self.trsyncs.len() - 1;
+        self.mcus[mcu].callbacks.push(Cb::Trsync(ti));
+        self.endstops[ei].trsyncs.push(ti);
+        let position_endstop = self.cfg.get_f64(sec, "position_endstop", None)?;
+        let position_min = self.cfg.get_f64(sec, "position_min", Some(0.))?;
+        let position_max = self.cfg.get_f64(sec, "position_max", None)?;
+        if position_endstop < position_min || position_endstop > position_max {
+            return Err(format!(
+                "position_endstop in section '{sec}' must be between position_min and position_max"
+            ));
+        }
+        let homing_speed = self.cfg.get_f64(sec, "homing_speed", Some(5.0))?;
+        let second_homing_speed = self.cfg.get_f64(sec, "second_homing_speed", Some(homing_speed / 2.))?;
+        let homing_retract_speed = self.cfg.get_f64(sec, "homing_retract_speed", Some(homing_speed))?;
+        let homing_retract_dist = self.cfg.get_f64(sec, "homing_retract_dist", Some(5.))?;
+        let positive_dir = match self.cfg.get_bool(sec, "homing_positive_dir", None)? {
+            Some(v) => v,
+            None => {
+                let axis_len = position_max - position_min;
+                if position_endstop <= position_min + axis_len / 4. {
+                    false
+                } else if position_endstop >= position_max - axis_len / 4. {
+                    true
+                } else {
+                    return Err(format!("Unable to infer homing_positive_dir in section '{sec}'"));
+                }
+            }
+        };
+        if self.cfg.has_section(&format!("{sec}1")) {
+            return Err(format!("[{sec}1]: several steppers on one axis are not supported yet"));
+        }
+        self.rails.push(Rail {
+            steppers: vec![si],
+            endstops: vec![(ei, self.endstops[ei].name.clone())],
+            position_endstop,
+            position_min,
+            position_max,
+            homing_speed,
+            second_homing_speed,
+            homing_retract_speed,
+            homing_retract_dist,
+            homing_positive_dir: positive_dir,
+        });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // connecting: identify, clock sync, configuration (mcu.py)
+
+    pub fn identify(&mut self, mcu: usize) -> PResult<()> {
+        let mut data: Vec<u8> = Vec::new();
+        let start = now();
+        loop {
+            let text = format!("identify offset={} count=40", data.len());
+            let cmd = Dictionary::default_messages().encode_text(&text).map_err(|e| e.to_string())?;
+            let r = self.query(mcu, cmd, "identify_response", None, Queue::Default, 0, 0);
+            let m = match r {
+                Ok(m) => m,
+                Err(e) => {
+                    if now() - start > 5 * HOST_HZ {
+                        return Err(format!("mcu '{}': Timeout on connect ({e})", self.mcus[mcu].name));
+                    }
+                    continue;
+                }
+            };
+            if m.int("offset") as usize == data.len() {
+                let d = m.bytes("data");
+                if d.is_empty() {
+                    break;
+                }
+                data.extend_from_slice(d);
+            }
+        }
+        let dict = Dictionary::from_identify(&data).map_err(|e| e.to_string())?;
+        let dict = Arc::new(dict);
+        let m = &mut self.mcus[mcu];
+        m.freq = dict.constant_f64("CLOCK_FREQ").ok_or("no CLOCK_FREQ")?;
+        m.dict = dict.clone();
+        self.motion(ToMotion::SetDictionary {
+            board: self.mcus[mcu].board,
+            dict: dict.clone(),
+        });
+        eprintln!(
+            "Loaded MCU '{}' {} commands ({} / {})",
+            self.mcus[mcu].name,
+            dict.commands.len() + dict.responses.len(),
+            dict.version,
+            dict.build_versions
+        );
+        let consts: Vec<String> = dict.constants.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        eprintln!("MCU '{}' config: {}", self.mcus[mcu].name, consts.join(" "));
+        Ok(())
+    }
+
+    pub fn clock_sync(&mut self, mcu: usize) -> PResult<()> {
+        let board = self.mcus[mcu].board;
+        self.motion(ToMotion::StartClockSync { board });
+        self.wait_for(10 * HOST_HZ, |_, m| match m {
+            FromMotion::ClockSynced { board: b } if *b == board => Some(()),
+            _ => None,
+        })
+        .ok_or_else(|| format!("mcu '{}': clock sync timed out", self.mcus[mcu].name))
+    }
+
+    /// The config callbacks in registration order (each object's _build_config()).
+    fn build_config(&mut self, mcu: usize) -> PResult<()> {
+        let cbs = self.mcus[mcu].callbacks.clone();
+        for cb in cbs {
+            match cb {
+                Cb::Stepper(i) => {
+                    let m = &self.mcus[mcu];
+                    let s = &self.steppers[i];
+                    let dur = s.step_pulse_duration.unwrap_or(0.000002);
+                    let ticks = m.seconds_to_clock(dur);
+                    let cmd = format!(
+                        "config_stepper oid={} step_pin={} dir_pin={} invert_step={} step_pulse_ticks={}",
+                        s.oid,
+                        m.pin(&s.step_pin)?,
+                        m.pin(&s.dir_pin)?,
+                        s.invert_step as i32,
+                        ticks
+                    );
+                    let restart = format!("reset_step_clock oid={} clock=0", s.oid);
+                    let m = &mut self.mcus[mcu];
+                    m.config_cmds.push(cmd);
+                    m.restart_cmds.push(restart);
+                }
+                Cb::DigitalOut(i) => {
+                    let d = &self.douts[i];
+                    if d.max_duration != 0. && d.start_value != d.shutdown_value {
+                        return Err("Pin with max duration must have start value equal to shutdown value".into());
+                    }
+                    let mdur = self.mcus[mcu].seconds_to_clock(d.max_duration);
+                    if mdur >= 1 << 31 {
+                        return Err("Digital pin max duration too large".into());
+                    }
+                    let pin = self.mcus[mcu].pin(&d.pin)?;
+                    let (sv, shv) = (d.start_value, d.shutdown_value);
+                    let m = &mut self.mcus[mcu];
+                    m.reserved_move_slots += 1;
+                    let oid = m.create_oid();
+                    m.config_cmds.push(format!(
+                        "config_digital_out oid={oid} pin={pin} value={} default_value={} max_duration={mdur}",
+                        sv as i32, shv as i32
+                    ));
+                    m.restart_cmds
+                        .push(format!("update_digital_out oid={oid} value={}", sv as i32));
+                    self.douts[i].oid = Some(oid);
+                    let q = self.alloc_queue(mcu);
+                    self.douts[i].queue = q;
+                }
+                Cb::Pwm(i) => {
+                    let q = self.alloc_queue(mcu);
+                    let est = self.est_print_time(now());
+                    let last_clock = self.print_time_to_clock(mcu, est + ms(200));
+                    let p = &self.pwms[i];
+                    if p.max_duration != 0. && p.start_value != p.shutdown_value {
+                        return Err("Pin with max duration must have start value equal to shutdown value".into());
+                    }
+                    let m = &self.mcus[mcu];
+                    let cycle_ticks = m.seconds_to_clock(p.cycle_time);
+                    let mdur = m.seconds_to_clock(p.max_duration);
+                    if mdur >= 1 << 31 {
+                        return Err("PWM pin max duration too large".into());
+                    }
+                    if p.hardware {
+                        return Err("hardware PWM is not supported yet".into());
+                    }
+                    if p.shutdown_value != 0. && p.shutdown_value != 1. {
+                        return Err("shutdown value must be 0.0 or 1.0 on soft pwm".into());
+                    }
+                    if cycle_ticks >= 1 << 31 {
+                        return Err("PWM pin cycle time too large".into());
+                    }
+                    let pin = m.pin(&p.pin)?;
+                    let (sv, shv) = (p.start_value, p.shutdown_value);
+                    let m = &mut self.mcus[mcu];
+                    m.reserved_move_slots += 1;
+                    let oid = m.create_oid();
+                    m.config_cmds.push(format!(
+                        "config_digital_out oid={oid} pin={pin} value={} default_value={} max_duration={mdur}",
+                        (sv >= 1.0) as i32,
+                        (shv >= 0.5) as i32
+                    ));
+                    m.config_cmds
+                        .push(format!("set_digital_out_pwm_cycle oid={oid} cycle_ticks={cycle_ticks}"));
+                    let svalue = pyint(sv * cycle_ticks as f64 + 0.5);
+                    m.init_cmds
+                        .push(format!("queue_digital_out oid={oid} clock={last_clock} on_ticks={svalue}"));
+                    let p = &mut self.pwms[i];
+                    p.oid = Some(oid);
+                    p.queue = q;
+                    p.last_clock = last_clock;
+                    p.pwm_max = cycle_ticks as f64;
+                }
+                Cb::Adc(i) => {
+                    if self.adcs[i].sample_count == 0 {
+                        continue;
+                    }
+                    let oid = self.mcus[mcu].create_oid();
+                    let pin = self.mcus[mcu].pin(&self.adcs[i].pin)?;
+                    // get_query_slot()
+                    let slot = self.mcus[mcu].seconds_to_clock(oid as f64 * 0.01);
+                    let est = self.est_print_time(now());
+                    let t = (est as f64 / HOST_HZ as f64 + 1.5) as i64; // int(estimated_print_time + 1.5)
+                    let clock = self.print_time_to_clock(mcu, t as u64 * HOST_HZ) as i64 + slot;
+                    let m = &self.mcus[mcu];
+                    let a = &self.adcs[i];
+                    let sample_ticks = m.seconds_to_clock(a.sample_time);
+                    let mcu_adc_max = m.dict.constant_f64("ADC_MAX").ok_or("no ADC_MAX")?;
+                    let max_adc = a.sample_count as f64 * mcu_adc_max;
+                    let report_clock = m.seconds_to_clock(a.report_time);
+                    let min_sample = pyint(a.min_sample * max_adc).clamp(0, 0xffff);
+                    let max_sample = (a.max_sample * max_adc).ceil().clamp(0., 0xffff as f64) as i64;
+                    let cmd = format!(
+                        "query_analog_in oid={oid} clock={clock} sample_ticks={sample_ticks} sample_count={} rest_ticks={report_clock} min_value={min_sample} max_value={max_sample} range_check_count={}",
+                        a.sample_count, a.range_check_count
+                    );
+                    let m = &mut self.mcus[mcu];
+                    m.config_cmds.push(format!("config_analog_in oid={oid} pin={pin}"));
+                    m.init_cmds.push(cmd);
+                    let a = &mut self.adcs[i];
+                    a.oid = Some(oid);
+                    a.inv_max_adc = 1.0 / max_adc;
+                    a.report_clock = report_clock;
+                }
+                Cb::Endstop(i) => {
+                    let e = &self.endstops[i];
+                    let pin = self.mcus[mcu].pin(&e.pin)?;
+                    let cmd = format!("config_endstop oid={} pin={pin} pull_up={}", e.oid, e.pullup);
+                    let restart = format!(
+                        "endstop_home oid={} clock=0 sample_ticks=0 sample_count=0 rest_ticks=0 pin_value=0 trsync_oid=0 trigger_reason=0",
+                        e.oid
+                    );
+                    let m = &mut self.mcus[mcu];
+                    m.config_cmds.push(cmd);
+                    m.restart_cmds.push(restart);
+                }
+                Cb::Trsync(i) => {
+                    let oid = self.trsyncs[i].oid;
+                    let m = &mut self.mcus[mcu];
+                    m.config_cmds.push(format!("config_trsync oid={oid}"));
+                    m.restart_cmds.push(format!(
+                        "trsync_start oid={oid} report_clock=0 report_ticks=0 expire_reason=0"
+                    ));
+                }
+            }
+        }
+        let count = self.mcus[mcu].oid_count;
+        self.mcus[mcu].config_cmds.insert(0, format!("allocate_oids count={count}"));
+        Ok(())
+    }
+
+    /// mcu._connect(): get_config, the configuration if needed, the move queue.
+    pub fn connect(&mut self, mcu: usize) -> PResult<()> {
+        let params = self.query_text(mcu, "get_config", "config", None)?;
+        self.build_config(mcu)?;
+        let text = self.mcus[mcu].config_cmds.join("\n");
+        let crc = crc32(text.as_bytes());
+        eprintln!(
+            "MCU '{}' config CRC {crc} ({} commands, {} oids)",
+            self.mcus[mcu].name,
+            self.mcus[mcu].config_cmds.len(),
+            self.mcus[mcu].oid_count
+        );
+        self.mcus[mcu].config_cmds.push(format!("finalize_config crc={crc}"));
+        let params = if params.int("is_config") == 0 {
+            eprintln!("Sending MCU '{}' printer configuration...", self.mcus[mcu].name);
+            let cmds = self.mcus[mcu].config_cmds.clone();
+            for c in &cmds {
+                self.send_text(mcu, c)?;
+            }
+            let init = self.mcus[mcu].init_cmds.clone();
+            for c in &init {
+                self.send_text(mcu, c)?;
+            }
+            let p = self.query_text(mcu, "get_config", "config", None)?;
+            if p.int("is_config") == 0 {
+                return Err(format!("Unable to configure MCU '{}'", self.mcus[mcu].name));
+            }
+            p
+        } else {
+            if params.int("crc") as u32 != crc {
+                return Err(format!(
+                    "MCU '{}' CRC does not match config: reset the board (FIRMWARE_RESTART) and start again",
+                    self.mcus[mcu].name
+                ));
+            }
+            let cmds: Vec<String> = self.mcus[mcu]
+                .restart_cmds
+                .iter()
+                .chain(self.mcus[mcu].init_cmds.iter())
+                .cloned()
+                .collect();
+            for c in &cmds {
+                self.send_text(mcu, c)?;
+            }
+            params
+        };
+        if params.int("is_shutdown") != 0 {
+            return Err(format!(
+                "Can not update MCU '{}' config as it is shutdown",
+                self.mcus[mcu].name
+            ));
+        }
+        let move_count = params.int("move_count") as usize;
+        let reserved = self.mcus[mcu].reserved_move_slots;
+        if move_count < reserved {
+            return Err(format!("Too few moves available on MCU '{}'", self.mcus[mcu].name));
+        }
+        self.mcus[mcu].move_count = move_count;
+        self.motion(ToMotion::SetMoveCount {
+            board: self.mcus[mcu].board,
+            moves: move_count - reserved,
+        });
+        eprintln!("Configured MCU '{}' ({move_count} moves)", self.mcus[mcu].name);
+        Ok(())
+    }
+
+    /// Hands the motion core its steppers and enable pins.
+    pub fn setup_motion(&mut self) {
+        let mut enable_index = std::collections::HashMap::new();
+        for (i, d) in self.douts.iter_mut().enumerate() {
+            if !d.shared_enable {
+                continue;
+            }
+            let idx = enable_index.len();
+            enable_index.insert(i, idx);
+            d.motion = idx;
+            let _ = self.to_motion.send(MotionIn::Cmd(ToMotion::AddEnable(EnableSetup {
+                board: self.mcus[d.mcu].board,
+                oid: d.oid.unwrap_or(0),
+                invert: d.invert,
+                queue: d.queue,
+            })));
+        }
+        for (i, s) in self.steppers.iter_mut().enumerate() {
+            s.motion = i;
+            let m = &self.mcus[s.mcu];
+            let setup = StepperSetup {
+                board: m.board,
+                oid: s.oid,
+                axis: s.axis,
+                rd_pm: mm64_to_pos(s.rotation_distance),
+                spr: s.steps_per_rotation,
+                invert_dir: s.invert_dir,
+                max_error_ticks: m.seconds_to_clock(m.max_stepper_error) as u32,
+                enable: s.enable.and_then(|d| enable_index.get(&d).copied()),
+            };
+            let _ = self.to_motion.send(MotionIn::Cmd(ToMotion::AddStepper(setup)));
+        }
+    }
+
+    /// stepper._query_mcu_position() for every stepper (klippy:connect).
+    pub fn query_stepper_positions(&mut self) -> PResult<()> {
+        for i in 0..self.steppers.len() {
+            self.query_mcu_position(i)?;
+        }
+        Ok(())
+    }
+
+    pub fn query_mcu_position(&mut self, i: usize) -> PResult<()> {
+        let (mcu, oid, invert) = (self.steppers[i].mcu, self.steppers[i].oid, self.steppers[i].invert_dir);
+        let data = self.mcus[mcu]
+            .dict
+            .encode_text(&format!("stepper_get_position oid={oid}"))
+            .map_err(|e| e.to_string())?;
+        let m = self.query(mcu, data, "stepper_position", Some(oid as i64), Queue::Default, 0, 0)?;
+        let receive_time = self.last_receive_time(&m);
+        let mut last_pos = m.int("pos");
+        if invert {
+            last_pos = -last_pos;
+        }
+        let pt = self.est_print_time(receive_time);
+        let clock = self.print_time_to_clock(mcu, pt);
+        self.motion(ToMotion::StepperLastPosition {
+            stepper: self.steppers[i].motion,
+            clock,
+            pos: last_pos,
+        });
+        Ok(())
+    }
+
+    fn last_receive_time(&self, _m: &Msg) -> u64 {
+        self.last_query_receive
+    }
+
+    // ------------------------------------------------------------------
+    // temperatures
+
+    fn handle_analog(&mut self, board: BoardId, msg: &Msg) {
+        let oid = msg.int("oid") as u8;
+        let Some(ai) = self
+            .adcs
+            .iter()
+            .position(|a| a.oid == Some(oid) && self.mcus[a.mcu].board == board)
+        else {
+            return;
+        };
+        let v = msg.int("value") as f64 * self.adcs[ai].inv_max_adc;
+        self.adcs[ai].last_value = v;
+        for h in self.heaters.iter_mut() {
+            if h.adc == ai {
+                h.last_temp = h.sensor.calc_temp(v);
+            }
+        }
+    }
+
+    pub fn temperatures(&self) -> String {
+        self.heaters
+            .iter()
+            .map(|h| {
+                let n = if h.name == "extruder" {
+                    "T0".to_string()
+                } else if h.name == "heater_bed" {
+                    "B".to_string()
+                } else {
+                    h.name.clone()
+                };
+                format!("{n}:{:.1} /{:.1}", h.last_temp, h.target)
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crc32;
+
+    #[test]
+    fn crc32_is_zlibs() {
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "mkl-host"
+description = "microklippy on a desktop: the motion and planning cores as threads, boards on sockets or serial ports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "microklippy"
+path = "src/main.rs"
+
+[dependencies]
+mkl-proto = { path = "../mkl-proto" }
+mkl-time = { path = "../mkl-time" }
+mkl-link = { path = "../mkl-link" }
+mkl-motion = { path = "../mkl-motion" }
+mkl-config = { path = "../mkl-config" }
+libc = "0.2"

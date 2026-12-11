@@ -28,7 +28,15 @@ pub struct StepperKin {
 
 impl StepperKin {
     pub fn new(axis: usize, rd_pm: i64, spr: i64, clock_map: ClockMap) -> Self {
-        StepperKin { axis, rd_pm, spr, anchor: 0, steps: 0, last_flush_time: 0, clock_map }
+        StepperKin {
+            axis,
+            rd_pm,
+            spr,
+            anchor: 0,
+            steps: 0,
+            last_flush_time: 0,
+            clock_map,
+        }
     }
 
     pub fn step_dist_mm(&self) -> f32 {
@@ -108,7 +116,7 @@ impl StepperKin {
     pub fn generate(&mut self, tq: &TrapQ, flush_time: u64, sc: &mut StepCompress) -> Result<(), &'static str> {
         let from = self.last_flush_time;
         self.last_flush_time = flush_time.max(from);
-        for seg in tq.history.iter().chain(tq.segments.iter()) {
+        for seg in tq.segments.iter() {
             if seg.end_time() <= from {
                 continue;
             }
@@ -123,7 +131,7 @@ impl StepperKin {
     /// The print time of the first segment from the last flush up to
     /// `flush_time` that moves this stepper's axis (itersolve_check_active()).
     pub fn check_active(&self, tq: &TrapQ, flush_time: u64) -> Option<u64> {
-        for seg in tq.history.iter().chain(tq.segments.iter()) {
+        for seg in tq.segments.iter() {
             if seg.end_time() <= self.last_flush_time {
                 continue;
             }
@@ -180,15 +188,23 @@ mod tests {
             .msg_queue
             .iter()
             .filter_map(|q| match q.cmd {
-                StepCmd::QueueStep { interval, count, add, .. } => Some((interval, count, add)),
+                StepCmd::QueueStep {
+                    interval, count, add, ..
+                } => Some((interval, count, add)),
                 _ => None,
             })
             .collect();
         let first = cmds[0].0 as u64 - map.clock(start);
-        assert!(first.abs_diff(367_423) <= 2, "first step {first} ticks after the move's start");
+        assert!(
+            first.abs_diff(367_423) <= 2,
+            "first step {first} ticks after the move's start"
+        );
         // the first interval depends on where the move starts within a clock tick
         assert!(cmds[1].0.abs_diff(268973) <= 1 && cmds[1].1 == 1);
-        assert_eq!(&cmds[2..6], &[(181576, 3, -27437), (115371, 5, -7562), (80030, 11, -2378), (55858, 16, -875)]);
+        assert_eq!(
+            &cmds[2..6],
+            &[(181576, 3, -27437), (115371, 5, -7562), (80030, 11, -2378), (55858, 16, -875)]
+        );
         assert_eq!(cmds[6].0, 45012);
     }
 }

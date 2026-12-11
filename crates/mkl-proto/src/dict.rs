@@ -150,20 +150,35 @@ impl Msg {
 
 fn parse_format(id: i32, format: &str, enumerations: &BTreeMap<String, BTreeMap<String, i64>>) -> Result<MsgFormat, Error> {
     let mut parts = format.split_whitespace();
-    let name = parts.next().ok_or_else(|| Error::BadDictionary(format.to_string()))?.to_string();
+    let name = parts
+        .next()
+        .ok_or_else(|| Error::BadDictionary(format.to_string()))?
+        .to_string();
     let mut params = Vec::new();
     for arg in parts {
         let (pname, pfmt) = arg.split_once('=').ok_or_else(|| Error::BadDictionary(format.to_string()))?;
         let ty = ParamType::from_fmt(pfmt).ok_or_else(|| Error::BadDictionary(format.to_string()))?;
         // as msgproto.lookup_params(): "pin" or anything ending in "_pin" takes the pin enumeration
         let enumeration = if ty != ParamType::Bytes {
-            enumerations.keys().find(|e| pname == e.as_str() || pname.ends_with(&format!("_{e}"))).cloned()
+            enumerations
+                .keys()
+                .find(|e| pname == e.as_str() || pname.ends_with(&format!("_{e}")))
+                .cloned()
         } else {
             None
         };
-        params.push(Param { name: pname.to_string(), ty, enumeration });
+        params.push(Param {
+            name: pname.to_string(),
+            ty,
+            enumeration,
+        });
     }
-    Ok(MsgFormat { id, format: format.to_string(), name, params })
+    Ok(MsgFormat {
+        id,
+        format: format.to_string(),
+        name,
+        params,
+    })
 }
 
 /// The protocol a board speaks, from its data dictionary.
@@ -203,7 +218,10 @@ impl Dictionary {
 
     pub fn from_json(text: &str) -> Result<Self, Error> {
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| Error::BadDictionary(e.to_string()))?;
-        let mut d = Dictionary { raw: text.to_owned(), ..Default::default() };
+        let mut d = Dictionary {
+            raw: text.to_owned(),
+            ..Default::default()
+        };
         // enumerations: a name to a number, or a range "PA0": [0, 16] (msgproto.fill_enumerations)
         if let Some(en) = v.get("enumerations").and_then(|e| e.as_object()) {
             for (ename, values) in en {
@@ -216,7 +234,11 @@ impl Dictionary {
                         let count = arr.get(1).and_then(|x| x.as_i64()).unwrap_or(0);
                         let digits = k.len() - k.trim_end_matches(|c: char| c.is_ascii_digit()).len();
                         let root = &k[..k.len() - digits];
-                        let first: i64 = if digits > 0 { k[k.len() - digits..].parse().unwrap_or(0) } else { 0 };
+                        let first: i64 = if digits > 0 {
+                            k[k.len() - digits..].parse().unwrap_or(0)
+                        } else {
+                            0
+                        };
                         for i in 0..count {
                             map.insert(format!("{}{}", root, first + i), start + i);
                         }
@@ -318,7 +340,9 @@ impl Dictionary {
         let mut out = Vec::with_capacity(8);
         vlq::encode(&mut out, cmd.id as i64);
         for p in &cmd.params {
-            let v = args.get(p.name.as_str()).ok_or_else(|| Error::BadParam(format!("{}: no {}", text, p.name)))?;
+            let v = args
+                .get(p.name.as_str())
+                .ok_or_else(|| Error::BadParam(format!("{}: no {}", text, p.name)))?;
             if p.ty == ParamType::Bytes {
                 out.push(v.len() as u8);
                 out.extend_from_slice(v.as_bytes());
@@ -329,7 +353,10 @@ impl Dictionary {
                     .enumerations
                     .get(e)
                     .and_then(|m| m.get(*v))
-                    .ok_or_else(|| Error::Enumeration { enumeration: e.clone(), value: (*v).to_owned() })?,
+                    .ok_or_else(|| Error::Enumeration {
+                        enumeration: e.clone(),
+                        value: (*v).to_owned(),
+                    })?,
                 None => parse_int(v).ok_or_else(|| Error::BadParam(format!("{}: {}={}", text, p.name, v)))?,
             };
             vlq::encode(&mut out, n);
@@ -361,7 +388,9 @@ impl Dictionary {
         for p in &fmt.params {
             if p.ty == ParamType::Bytes {
                 let l = *s.get(pos).ok_or_else(|| Error::BadMessage("cut off".to_owned()))? as usize;
-                let b = s.get(pos + 1..pos + 1 + l).ok_or_else(|| Error::BadMessage("cut off".to_owned()))?;
+                let b = s
+                    .get(pos + 1..pos + 1 + l)
+                    .ok_or_else(|| Error::BadMessage("cut off".to_owned()))?;
                 values.push(Value::Bytes(b.to_vec()));
                 pos += 1 + l;
             } else {
@@ -402,6 +431,15 @@ impl Dictionary {
             pos = p;
         }
         Ok(out)
+    }
+
+    /// The name an enumeration gives a value (a shutdown's static_string_id).
+    pub fn enum_name(&self, enumeration: &str, value: i64) -> Option<&str> {
+        self.enumerations
+            .get(enumeration)?
+            .iter()
+            .find(|(_, v)| **v == value)
+            .map(|(k, _)| k.as_str())
     }
 
     /// The enumeration value of a pin name.
@@ -447,13 +485,22 @@ fn output_format(id: i32, fmt_s: &str) -> MsgFormat {
                 i += 1;
                 continue;
             };
-            params.push(Param { name: format!("arg{}", params.len()), ty, enumeration: None });
+            params.push(Param {
+                name: format!("arg{}", params.len()),
+                ty,
+                enumeration: None,
+            });
             i += l;
         } else {
             i += 1;
         }
     }
-    MsgFormat { id, format: fmt_s.to_owned(), name: "#output".to_owned(), params }
+    MsgFormat {
+        id,
+        format: fmt_s.to_owned(),
+        name: "#output".to_owned(),
+        params,
+    }
 }
 
 #[cfg(test)]

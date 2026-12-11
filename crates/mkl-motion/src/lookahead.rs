@@ -87,7 +87,12 @@ impl Move {
         } else {
             inv_move_d = 1.0 / move_d;
         }
-        let axes_r = [axes_d[0] * inv_move_d, axes_d[1] * inv_move_d, axes_d[2] * inv_move_d, axes_d[3] * inv_move_d];
+        let axes_r = [
+            axes_d[0] * inv_move_d,
+            axes_d[1] * inv_move_d,
+            axes_d[2] * inv_move_d,
+            axes_d[3] * inv_move_d,
+        ];
         Move {
             start_pos,
             end_pos,
@@ -179,7 +184,10 @@ pub struct LookAhead {
 
 impl LookAhead {
     pub fn new() -> Self {
-        LookAhead { queue: Vec::new(), junction_flush: LOOKAHEAD_FLUSH_TIME }
+        LookAhead {
+            queue: Vec::new(),
+            junction_flush: LOOKAHEAD_FLUSH_TIME,
+        }
     }
 
     pub fn reset(&mut self) {
@@ -202,7 +210,13 @@ impl LookAhead {
         for i in (0..flush_count).rev() {
             let (delta_v2, smooth_delta_v2, max_start_v2, max_smoothed_v2, max_cruise_v2) = {
                 let m = &self.queue[i];
-                (m.delta_v2, m.smooth_delta_v2, m.max_start_v2, m.max_smoothed_v2, m.max_cruise_v2)
+                (
+                    m.delta_v2,
+                    m.smooth_delta_v2,
+                    m.max_start_v2,
+                    m.max_smoothed_v2,
+                    m.max_cruise_v2,
+                )
             };
             let reachable_start_v2 = next_end_v2 + delta_v2;
             let start_v2 = max_start_v2.min(reachable_start_v2);

@@ -1,0 +1,241 @@
+// printer.cfg as Klipper reads it, Klipper's pin names, and thermistors.
+//
+// Follows Klipper's klippy/configfile.py, klippy/pins.py and
+// klippy/extras/thermistor.py (Copyright (C) 2016-2024 Kevin O'Connor
+// <kevin@koconnor.net>), GPLv3.
+#![no_std]
+extern crate alloc;
+
+pub mod pins;
+pub mod thermistor;
+
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+#[derive(Debug, Clone)]
+pub struct Section {
+    pub name: String,
+    /// Options in file order: (lower-case key, value).
+    pub options: Vec<(String, String)>,
+}
+
+/// A parsed printer.cfg (with its includes and the SAVE_CONFIG block merged).
+#[derive(Debug, Default)]
+pub struct Config {
+    pub sections: Vec<Section>,
+    /// Options read so far, to report ones nobody used.
+    used: RefCell<Vec<(String, String)>>,
+}
+
+fn strip_comment(line: &str) -> &str {
+    // configparser's inline comments: '#' or ';' after whitespace, or at the line's start
+    let b = line.as_bytes();
+    for i in 0..b.len() {
+        if (b[i] == b'#' || b[i] == b';') && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'\t') {
+            return &line[..i];
+        }
+    }
+    line
+}
+
+impl Config {
+    /// Parses `text`; `include(path)` returns the text of an [include] file.
+    pub fn parse(text: &str, include: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Self, String> {
+        let mut cfg = Config::default();
+        // the SAVE_CONFIG block: "#*# " lines at the end
+        let mut main = String::new();
+        let mut auto = String::new();
+        let mut in_auto = false;
+        for line in text.lines() {
+            if line.starts_with("#*# <---------------------- SAVE_CONFIG") {
+                in_auto = true;
+                continue;
+            }
+            if in_auto {
+                if let Some(rest) = line.strip_prefix("#*#") {
+                    auto.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+                    auto.push('\n');
+                }
+                continue;
+            }
+            main.push_str(line);
+            main.push('\n');
+        }
+        cfg.parse_into(&main, include, 0)?;
+        if !auto.is_empty() {
+            cfg.parse_into(&auto, include, 0)?;
+        }
+        Ok(cfg)
+    }
+
+    fn section_mut(&mut self, name: &str) -> &mut Section {
+        if let Some(i) = self.sections.iter().position(|s| s.name == name) {
+            return &mut self.sections[i];
+        }
+        self.sections.push(Section {
+            name: name.to_owned(),
+            options: Vec::new(),
+        });
+        self.sections.last_mut().unwrap()
+    }
+
+    fn parse_into(
+        &mut self,
+        text: &str,
+        include: &mut dyn FnMut(&str) -> Result<String, String>,
+        depth: u32,
+    ) -> Result<(), String> {
+        if depth > 10 {
+            return Err("Recursive include".to_owned());
+        }
+        let mut section: Option<String> = None;
+        let mut last_key: Option<String> = None;
+        for raw in text.lines() {
+            let continued = raw.starts_with(' ') || raw.starts_with('\t');
+            let line = strip_comment(raw);
+            if line.trim().is_empty() {
+                // a blank or comment line: a multi-line value goes on past comments only
+                if raw.trim().is_empty() {
+                    last_key = None;
+                }
+                continue;
+            }
+            if continued {
+                if let (Some(sec), Some(key)) = (&section, &last_key) {
+                    let (sec, key) = (sec.clone(), key.clone());
+                    let s = self.section_mut(&sec);
+                    if let Some(o) = s.options.iter_mut().rev().find(|o| o.0 == key) {
+                        o.1.push('\n');
+                        o.1.push_str(line.trim());
+                    }
+                    continue;
+                }
+            }
+            let t = line.trim();
+            if t.starts_with('[') {
+                let name = t.trim_start_matches('[').trim_end_matches(']').trim().to_owned();
+                if let Some(path) = name.strip_prefix("include ") {
+                    let inc = include(path.trim())?;
+                    self.parse_into(&inc, include, depth + 1)?;
+                    section = None;
+                    last_key = None;
+                    continue;
+                }
+                self.section_mut(&name);
+                section = Some(name);
+                last_key = None;
+                continue;
+            }
+            let Some(sec) = section.clone() else {
+                return Err(format!("Option outside a section: {t}"));
+            };
+            let split = t.find([':', '=']).ok_or_else(|| format!("Unable to parse line: {t}"))?;
+            let key = t[..split].trim().to_lowercase();
+            let value = t[split + 1..].trim().to_owned();
+            let s = self.section_mut(&sec);
+            if let Some(o) = s.options.iter_mut().find(|o| o.0 == key) {
+                o.1 = value;
+            } else {
+                s.options.push((key.clone(), value));
+            }
+            last_key = Some(key);
+        }
+        Ok(())
+    }
+
+    pub fn has_section(&self, name: &str) -> bool {
+        self.sections.iter().any(|s| s.name == name)
+    }
+
+    /// Sections in file order whose name starts with `prefix`.
+    pub fn prefix_sections<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a Section> + 'a {
+        self.sections.iter().filter(move |s| s.name.starts_with(prefix))
+    }
+
+    pub fn get(&self, section: &str, key: &str) -> Option<&str> {
+        let s = self.sections.iter().find(|s| s.name == section)?;
+        let v = s.options.iter().find(|o| o.0 == key).map(|o| o.1.as_str())?;
+        self.used.borrow_mut().push((section.to_owned(), key.to_owned()));
+        Some(v)
+    }
+
+    pub fn get_str(&self, section: &str, key: &str) -> Result<String, String> {
+        self.get(section, key)
+            .map(|s| s.to_string())
+            .ok_or_else(|| format!("Option '{key}' in section '{section}' must be specified"))
+    }
+
+    pub fn get_f64(&self, section: &str, key: &str, default: Option<f64>) -> Result<f64, String> {
+        match self.get(section, key) {
+            Some(v) => v
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| format!("Unable to parse option '{key}' in section '{section}'")),
+            None => default.ok_or_else(|| format!("Option '{key}' in section '{section}' must be specified")),
+        }
+    }
+
+    pub fn get_opt_f64(&self, section: &str, key: &str) -> Result<Option<f64>, String> {
+        match self.get(section, key) {
+            Some(v) => v
+                .trim()
+                .parse::<f64>()
+                .map(Some)
+                .map_err(|_| format!("Unable to parse option '{key}' in section '{section}'")),
+            None => Ok(None),
+        }
+    }
+
+    pub fn get_i64(&self, section: &str, key: &str, default: Option<i64>) -> Result<i64, String> {
+        match self.get(section, key) {
+            Some(v) => v
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| format!("Unable to parse option '{key}' in section '{section}'")),
+            None => default.ok_or_else(|| format!("Option '{key}' in section '{section}' must be specified")),
+        }
+    }
+
+    pub fn get_bool(&self, section: &str, key: &str, default: Option<bool>) -> Result<Option<bool>, String> {
+        match self.get(section, key) {
+            Some(v) => match v.trim().to_lowercase().as_str() {
+                "1" | "yes" | "true" | "on" => Ok(Some(true)),
+                "0" | "no" | "false" | "off" => Ok(Some(false)),
+                _ => Err(format!("Unable to parse option '{key}' in section '{section}'")),
+            },
+            None => Ok(default),
+        }
+    }
+
+    /// Options that no part read (Klipper refuses them; microklippy lists them).
+    pub fn unused(&self) -> Vec<(String, String)> {
+        let used = self.used.borrow();
+        let mut out = Vec::new();
+        for s in &self.sections {
+            for (k, _) in &s.options {
+                if !used.iter().any(|(us, uk)| us == &s.name && uk == k) {
+                    out.push((s.name.clone(), k.clone()));
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_sections_and_multiline() {
+        let text = "[mcu]\nserial: /dev/x # the board\n\n[board_pins]\naliases:\n    # EXP1\n    EXP1_1=PE8, EXP1_2=PE7,\n    EXP1_3=PE9\n[stepper_x]\nstep_pin = PF13\n#*# <---------------------- SAVE_CONFIG ---------------------->\n#*# [stepper_x]\n#*# position_endstop = 1.5\n";
+        let c = Config::parse(text, &mut |_| Err("no".into())).unwrap();
+        assert_eq!(c.get("mcu", "serial"), Some("/dev/x"));
+        assert_eq!(c.get("board_pins", "aliases"), Some("\nEXP1_1=PE8, EXP1_2=PE7,\nEXP1_3=PE9"));
+        assert_eq!(c.get("stepper_x", "step_pin"), Some("PF13"));
+        assert_eq!(c.get_f64("stepper_x", "position_endstop", None).unwrap(), 1.5);
+    }
+}

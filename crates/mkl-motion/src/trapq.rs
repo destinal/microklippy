@@ -64,7 +64,11 @@ impl Segment {
         let disc = self.start_v * self.start_v + 4.0 * self.half_accel * d;
         if disc <= 0.0 {
             // past the point where a deceleration stops: the stopping time
-            return if self.half_accel < 0.0 { -self.start_v / (2.0 * self.half_accel) } else { self.move_t_s };
+            return if self.half_accel < 0.0 {
+                -self.start_v / (2.0 * self.half_accel)
+            } else {
+                self.move_t_s
+            };
         }
         let den = self.start_v + libm::sqrtf(disc);
         if den <= 0.0 {
@@ -132,10 +136,18 @@ impl TrapQ {
                 return;
             }
             let ticks = part_ticks(dur_s);
-            let seg = Segment { print_time: *t, move_t: ticks, move_t_s: dur_s, start_v: v0, half_accel: ha, start_pos: *pos, axes_r: m.axes_r };
+            let seg = Segment {
+                print_time: *t,
+                move_t: ticks,
+                move_t_s: dur_s,
+                start_v: v0,
+                half_accel: ha,
+                start_pos: *pos,
+                axes_r: m.axes_r,
+            };
             let d = seg.distance(dur_s);
-            for a in 0..3 {
-                pos[a] += (m.axes_r[a] * d * PM_PER_MM) as i64;
+            for (p, r) in pos.iter_mut().zip(m.axes_r) {
+                *p += (r * d * PM_PER_MM) as i64;
             }
             *t += ticks;
             q.segments.push_back(seg);

@@ -22,8 +22,16 @@ pub struct StepMove {
 /// A command for the board's move queue, in the order it must be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepCmd {
-    QueueStep { oid: u8, interval: u32, count: u16, add: i16 },
-    SetNextStepDir { oid: u8, dir: u8 },
+    QueueStep {
+        oid: u8,
+        interval: u32,
+        count: u16,
+        add: i16,
+    },
+    SetNextStepDir {
+        oid: u8,
+        dir: u8,
+    },
     /// Any other command that must go out in order with the steps
     /// (reset_step_clock after homing), already encoded by the caller.
     Other(Vec<u8>),
@@ -130,12 +138,19 @@ impl StepCompress {
     fn minmax_point(&self, idx: usize) -> Points {
         let lsc = self.last_step_clock as u32;
         let point = self.queue[idx].wrapping_sub(lsc);
-        let prevpoint = if idx > self.queue_pos { self.queue[idx - 1].wrapping_sub(lsc) } else { 0 };
+        let prevpoint = if idx > self.queue_pos {
+            self.queue[idx - 1].wrapping_sub(lsc)
+        } else {
+            0
+        };
         let mut max_error = point.wrapping_sub(prevpoint) / 2;
         if max_error > self.max_error {
             max_error = self.max_error;
         }
-        Points { minp: point.wrapping_sub(max_error) as i32, maxp: point as i32 }
+        Points {
+            minp: point.wrapping_sub(max_error) as i32,
+            maxp: point as i32,
+        }
     }
 
     fn compress_bisect_add(&self) -> StepMove {
@@ -157,9 +172,13 @@ impl StepCompress {
             let mut nextcount: i32 = 1;
             loop {
                 nextcount += 1;
-                if self.queue_pos + nextcount as usize - 1 >= qlast {
+                if self.queue_pos + nextcount as usize > qlast {
                     let count = nextcount - 1;
-                    return StepMove { interval: interval as u32, count: count as u16, add: add as i16 };
+                    return StepMove {
+                        interval: interval as u32,
+                        count: count as u16,
+                        add: add as i16,
+                    };
                 }
                 nextpoint = self.minmax_point(self.queue_pos + nextcount as usize - 1);
                 let nextaddfactor = nextcount.wrapping_mul(nextcount - 1) / 2;
@@ -225,9 +244,17 @@ impl StepCompress {
             add = maxadd - (maxadd - minadd) / 4;
         }
         if zerocount + zerocount / 16 >= bestcount {
-            return StepMove { interval: zerointerval as u32, count: zerocount as u16, add: 0 };
+            return StepMove {
+                interval: zerointerval as u32,
+                count: zerocount as u16,
+                add: 0,
+            };
         }
-        StepMove { interval: bestinterval as u32, count: bestcount as u16, add: bestadd as i16 }
+        StepMove {
+            interval: bestinterval as u32,
+            count: bestcount as u16,
+            add: bestadd as i16,
+        }
     }
 
     fn check_line(&self, m: StepMove) -> Result<(), &'static str> {
@@ -260,7 +287,12 @@ impl StepCompress {
             req_clock = first_clock;
         }
         self.msg_queue.push_back(QueuedCmd {
-            cmd: StepCmd::QueueStep { oid: self.oid, interval: m.interval, count: m.count, add: m.add },
+            cmd: StepCmd::QueueStep {
+                oid: self.oid,
+                interval: m.interval,
+                count: m.count,
+                add: m.add,
+            },
             min_clock: self.last_step_clock,
             req_clock,
         });
@@ -296,7 +328,11 @@ impl StepCompress {
     }
 
     fn flush_far(&mut self, abs_step_clock: u64) {
-        let m = StepMove { interval: (abs_step_clock - self.last_step_clock) as u32, count: 1, add: 0 };
+        let m = StepMove {
+            interval: (abs_step_clock - self.last_step_clock) as u32,
+            count: 1,
+            add: 0,
+        };
         self.add_move(abs_step_clock, m);
     }
 
@@ -307,7 +343,10 @@ impl StepCompress {
         self.queue_flush(u64::MAX)?;
         self.sdir = sdir as i8;
         self.msg_queue.push_back(QueuedCmd {
-            cmd: StepCmd::SetNextStepDir { oid: self.oid, dir: sdir ^ self.invert_sdir as u8 },
+            cmd: StepCmd::SetNextStepDir {
+                oid: self.oid,
+                dir: sdir ^ self.invert_sdir as u8,
+            },
             min_clock: 0,
             req_clock: self.last_step_clock,
         });
@@ -425,7 +464,11 @@ impl StepCompress {
                 let c = -(ticks as f32);
                 ((libm::sqrtf(b * b - 4.0 * a * c) - b) / (2.0 * a)) as i32
             };
-            return if hs.step_count < 0 { hs.start_position - offset as i64 } else { hs.start_position + offset as i64 };
+            return if hs.step_count < 0 {
+                hs.start_position - offset as i64
+            } else {
+                hs.start_position + offset as i64
+            };
         }
         last_position
     }
@@ -443,14 +486,22 @@ impl StepCompress {
     /// Queues a command to go out in order with the steps.
     pub fn queue_msg(&mut self, data: Vec<u8>) -> Result<(), &'static str> {
         self.flush(u64::MAX)?;
-        self.msg_queue.push_back(QueuedCmd { cmd: StepCmd::Other(data), min_clock: 0, req_clock: self.last_step_clock });
+        self.msg_queue.push_back(QueuedCmd {
+            cmd: StepCmd::Other(data),
+            min_clock: 0,
+            req_clock: self.last_step_clock,
+        });
         Ok(())
     }
 
     /// Queues a command that takes a move queue slot until `req_clock`.
     pub fn queue_mq_msg(&mut self, req_clock: u64, data: Vec<u8>) -> Result<(), &'static str> {
         self.flush(u64::MAX)?;
-        self.msg_queue.push_back(QueuedCmd { cmd: StepCmd::Other(data), min_clock: req_clock, req_clock });
+        self.msg_queue.push_back(QueuedCmd {
+            cmd: StepCmd::Other(data),
+            min_clock: req_clock,
+            req_clock,
+        });
         Ok(())
     }
 }
@@ -469,7 +520,15 @@ mod tests {
         sc.flush(u64::MAX).unwrap();
         let cmds: Vec<_> = sc.msg_queue.iter().map(|q| q.cmd.clone()).collect();
         assert_eq!(cmds[0], StepCmd::SetNextStepDir { oid: 0, dir: 1 });
-        assert_eq!(cmds[1], StepCmd::QueueStep { oid: 0, interval: 45_000, count: 100, add: 0 });
+        assert_eq!(
+            cmds[1],
+            StepCmd::QueueStep {
+                oid: 0,
+                interval: 45_000,
+                count: 100,
+                add: 0
+            }
+        );
         assert_eq!(sc.find_past_position(1_000_000 + 50 * 45_000 + 10), 50);
     }
 }

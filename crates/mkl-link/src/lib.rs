@@ -11,7 +11,9 @@ extern crate alloc;
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use mkl_proto::block::{encode_block, BlockReader, MESSAGE_MAX, MESSAGE_MIN, MESSAGE_PAYLOAD_MAX, MESSAGE_SEQ_MASK, MESSAGE_TRAILER_SIZE};
+use mkl_proto::block::{
+    encode_block, BlockReader, MESSAGE_MAX, MESSAGE_MIN, MESSAGE_PAYLOAD_MAX, MESSAGE_SEQ_MASK, MESSAGE_TRAILER_SIZE,
+};
 use mkl_time::{TransportEstimate, HOST_HZ};
 
 pub const MAX_CLOCK: u64 = 0x7fff_ffff_ffff_ffff;
@@ -37,7 +39,12 @@ pub struct Message {
 
 impl Message {
     pub fn new(data: Vec<u8>, min_clock: u64, req_clock: u64) -> Self {
-        Message { data, min_clock, req_clock, notify: 0 }
+        Message {
+            data,
+            min_clock,
+            req_clock,
+            notify: 0,
+        }
     }
 }
 
@@ -45,7 +52,11 @@ impl Message {
 pub enum Received {
     /// A block with messages from the board: its payload, the host tick the
     /// block it acknowledged was sent (0 if unknown) and when it arrived.
-    Block { payload: Vec<u8>, sent_time: u64, receive_time: u64 },
+    Block {
+        payload: Vec<u8>,
+        sent_time: u64,
+        receive_time: u64,
+    },
     /// A command sent with `notify` was acknowledged.
     Ack { notify: u64, sent_time: u64, receive_time: u64 },
 }
@@ -283,7 +294,11 @@ impl Link {
                 break;
             }
             self.notify_queue.pop_front();
-            out.push(Received::Ack { notify: id, sent_time: self.last_receive_sent_time, receive_time: now });
+            out.push(Received::Ack {
+                notify: id,
+                sent_time: self.last_receive_sent_time,
+                receive_time: now,
+            });
         }
         if len == MESSAGE_MIN {
             // an acknowledgement alone, or a NAK
@@ -294,7 +309,11 @@ impl Link {
                 self.retransmit_now = true;
             }
         } else {
-            let sent_time = if rseq > self.retransmit_seq { self.last_receive_sent_time } else { 0 };
+            let sent_time = if rseq > self.retransmit_seq {
+                self.last_receive_sent_time
+            } else {
+                0
+            };
             let receive_time = now.saturating_sub(self.bittime(len));
             out.push(Received::Block {
                 payload: block[2..len - MESSAGE_TRAILER_SIZE].to_vec(),
@@ -412,7 +431,11 @@ impl Link {
             }
         }
         let idle = now.max(self.idle_time) + self.bittime(pending + MESSAGE_MIN);
-        let ack_clock = if self.ce.valid() { self.ce.clock_at(idle).max(0) as u64 } else { 0 };
+        let ack_clock = if self.ce.valid() {
+            self.ce.clock_at(idle).max(0) as u64
+        } else {
+            0
+        };
         let mut min_stalled = MAX_CLOCK;
         let mut min_ready = MAX_CLOCK;
         for q in self.queues.iter_mut() {
@@ -494,7 +517,15 @@ mod tests {
     fn sends_and_is_acknowledged() {
         let mut l = Link::new();
         let q = l.alloc_queue();
-        l.send(q, Message { data: alloc::vec![1, 0, 40], min_clock: 0, req_clock: 0, notify: 7 });
+        l.send(
+            q,
+            Message {
+                data: alloc::vec![1, 0, 40],
+                min_clock: 0,
+                req_clock: 0,
+                notify: 7,
+            },
+        );
         let (bytes, next) = l.poll(1000);
         assert_eq!(&bytes[..5], &[8, 0x11, 1, 0, 40]);
         assert!(next.is_some());
@@ -523,7 +554,13 @@ mod tests {
         let mut l = Link::new();
         let q = l.alloc_queue();
         // a board at 1 tick per ns, clock = host time
-        l.set_clock_est(TransportEstimate { conv_time: 0, conv_clock: 0, num: 1, den: 1, last_clock: 0 });
+        l.set_clock_est(TransportEstimate {
+            conv_time: 0,
+            conv_clock: 0,
+            num: 1,
+            den: 1,
+            last_clock: 0,
+        });
         l.send(q, Message::new(alloc::vec![9], 2 * HOST_HZ, 2 * HOST_HZ));
         let (b, next) = l.poll(0);
         assert!(b.is_empty());

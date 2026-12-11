@@ -40,7 +40,12 @@ pub struct ClockMap {
 impl ClockMap {
     /// The map of a clock that counts `hz` per second from t = 0, clock = 0.
     pub const fn nominal(hz: u64) -> Self {
-        ClockMap { t0: 0, c0: 0, num: hz, den: HOST_HZ }
+        ClockMap {
+            t0: 0,
+            c0: 0,
+            num: hz,
+            den: HOST_HZ,
+        }
     }
 
     /// The board clock at host tick t (rounded down, as Klipper's int()).
@@ -59,7 +64,8 @@ impl ClockMap {
         if clock >= self.c0 {
             self.t0 + (((clock - self.c0) as u128 * self.den as u128 + half) / self.num as u128) as u64
         } else {
-            self.t0.saturating_sub((((self.c0 - clock) as u128 * self.den as u128 + half) / self.num as u128) as u64)
+            self.t0
+                .saturating_sub((((self.c0 - clock) as u128 * self.den as u128 + half) / self.num as u128) as u64)
         }
     }
 
@@ -210,7 +216,12 @@ impl ClockSync {
             clock_covariance: 0,
             prediction_variance: pv,
             last_prediction_time: 0,
-            est: ClockEstimate { t: sent, clock: clock64 as i128, num: mcu_freq as i128, den: HOST_HZ as i128 },
+            est: ClockEstimate {
+                t: sent,
+                clock: clock64 as i128,
+                num: mcu_freq as i128,
+                den: HOST_HZ as i128,
+            },
             transport: TransportEstimate::default(),
             samples: 0,
             ignored: 0,
@@ -262,8 +273,7 @@ impl ClockSync {
             self.prediction_variance = f * f;
         } else {
             self.last_prediction_time = sent_i;
-            self.prediction_variance =
-                (self.prediction_variance + clock_diff2 / DECAY_DIV) * (DECAY_DIV - 1) / DECAY_DIV;
+            self.prediction_variance = (self.prediction_variance + clock_diff2 / DECAY_DIV) * (DECAY_DIV - 1) / DECAY_DIV;
         }
         // the regression
         let diff_sent = sent_i * S - self.time_avg; // ns * S
@@ -287,7 +297,12 @@ impl ClockSync {
             den,
             last_clock: clock,
         };
-        self.est = ClockEstimate { t: (time_avg as i128 + self.min_half_rtt) as u64, clock: self.clock_avg / S, num, den };
+        self.est = ClockEstimate {
+            t: (time_avg as i128 + self.min_half_rtt) as u64,
+            clock: self.clock_avg / S,
+            num,
+            den,
+        };
     }
 
     fn est_clock_scaled(&self, t: u64) -> i128 {
