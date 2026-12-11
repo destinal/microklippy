@@ -299,6 +299,8 @@ pub struct ToolheadPlan {
     pub max_accel_to_decel: f64,
     /// Creality's square_corner_max_velocity: the cap on SET_VELOCITY_LIMIT's value
     pub max_scv: f64,
+    /// the print time of the last moves handed to the motion core (see planned_print_time())
+    pub planned_pt: u64,
 }
 
 pub struct Printer {
@@ -434,6 +436,7 @@ impl Printer {
                 priming_at: None,
                 max_accel_to_decel: 500.,
                 max_scv: f64::INFINITY,
+                planned_pt: 0,
             },
             to_motion,
             from_motion,

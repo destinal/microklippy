@@ -10,11 +10,12 @@ use crate::clock::now;
 use crate::msgs::*;
 use crate::printer::{PResult, Printer};
 use mkl_motion::lookahead::Move;
-use mkl_motion::trapq::{mm64_to_pos, Pos};
+use mkl_motion::trapq::{mm64_to_pos, part_ticks, Pos};
 use mkl_time::{ms, HOST_HZ};
 
 const BUFFER_TIME_LOW: u64 = HOST_HZ;
 const BUFFER_TIME_HIGH: u64 = 2 * HOST_HZ;
+const BUFFER_TIME_START: u64 = ms(250);
 const SDS_CHECK_TIME: u64 = ms(1); // the motion core's kin_flush_delay
 const HOMING_START_DELAY: u64 = ms(1);
 const ENDSTOP_SAMPLE_TIME: f64 = 0.000015;
@@ -53,6 +54,16 @@ impl Printer {
             self.th.need_check_pause = None;
         }
         let drip = self.th.special_queuing_state == "Drip";
+        // the print time these moves end at, as the motion core will reach it: _process_moves()
+        // advances Klippy's print_time at once, while the motion core here works on its own thread
+        let mut next = self.planned_print_time();
+        if calc {
+            next = next.max(self.est_print_time(now()) + BUFFER_TIME_START);
+        }
+        for m in &moves {
+            next += part_ticks(m.accel_t) + part_ticks(m.cruise_t) + part_ticks(m.decel_t);
+        }
+        self.th.planned_pt = next;
         let planned: Vec<PlannedMove> = moves
             .iter()
             .map(|m| PlannedMove {
@@ -91,6 +102,12 @@ impl Printer {
         self.th.lookahead.set_flush_time(2.0);
         self.th.check_stall_time = 0;
         self.th.priming_at = None;
+    }
+
+    /// The print time queued moves end at: the motion core's, or what it will be once it has
+    /// taken the moves already handed to it.
+    pub fn planned_print_time(&self) -> u64 {
+        self.shared.lock().unwrap().print_time.max(self.th.planned_pt)
     }
 
     pub fn flush_step_generation(&mut self) {
@@ -188,7 +205,7 @@ impl Printer {
         };
         let done = self.th.lookahead.add_move(m, v2);
         self.process_moves(done);
-        let pt = self.shared.lock().unwrap().print_time;
+        let pt = self.planned_print_time();
         if self.th.need_check_pause.is_none_or(|t| pt > t) {
             self.check_pause();
         }
@@ -248,7 +265,8 @@ impl Printer {
     }
 
     pub fn dwell(&mut self, delay: u64) {
-        let _ = self.get_last_move_time();
+        let pt = self.get_last_move_time();
+        self.th.planned_pt = self.th.planned_pt.max(pt) + delay;
         self.motion(ToMotion::Dwell { delay });
         self.check_pause();
     }
@@ -269,7 +287,7 @@ impl Printer {
     fn check_pause(&mut self) {
         let t = now();
         let est = self.est_print_time(t);
-        let mut pt = self.shared.lock().unwrap().print_time;
+        let mut pt = self.planned_print_time();
         let buffer_time = pt.saturating_sub(est);
         if !self.th.special_queuing_state.is_empty() {
             if self.th.check_stall_time != 0 {
@@ -290,7 +308,7 @@ impl Printer {
             let wait = (pt - est - BUFFER_TIME_HIGH).min(HOST_HZ);
             self.pause(wait);
             self.idle_tasks();
-            pt = self.shared.lock().unwrap().print_time;
+            pt = self.planned_print_time();
         }
         if self.th.special_queuing_state.is_empty() {
             self.th.need_check_pause = Some(self.est_print_time(now()) + BUFFER_TIME_HIGH + ms(100));
@@ -309,7 +327,7 @@ impl Printer {
             }
         } else if self.th.special_queuing_state.is_empty() {
             let est = self.est_print_time(t);
-            let pt = self.shared.lock().unwrap().print_time;
+            let pt = self.planned_print_time();
             if pt <= est + BUFFER_TIME_LOW {
                 self.flush_lookahead();
                 let npt = self.sync(None).print_time;
@@ -555,6 +573,8 @@ impl Printer {
         if let Err(e) = self.drip_move(movepos, speed) {
             error = Some(format!("Error during homing move: {e}"));
         }
+        // a drip move stopped by its trigger ends before the time it was planned to end at
+        self.th.planned_pt = 0;
         let move_end_print_time = self.get_last_move_time();
         let tmc_end: Vec<usize> = endstops.iter().filter_map(|(e, _)| self.endstops[*e].tmc).collect();
         let mut trigger_times = std::collections::HashMap::new();
