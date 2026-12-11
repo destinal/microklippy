@@ -122,6 +122,29 @@ impl MStepper {
     }
 }
 
+/// One move of a queue, as the trapq log has it: the queue (k: toolhead, e: extruder), then
+/// print_time accel_t cruise_t decel_t start_pos[3] axes_r[3] start_v cruise_v accel.
+fn log_trapq(log: &mut Option<(String, Vec<String>)>, q: char, m: &TrapMove) {
+    if let Some((_, lines)) = log.as_mut() {
+        lines.push(format!(
+            "{q} {} {:?} {:?} {:?} {} {} {} {:?} {:?} {:?} {:?} {:?} {:?}",
+            m.print_time,
+            m.accel_t,
+            m.cruise_t,
+            m.decel_t,
+            m.start_pos[0],
+            m.start_pos[1],
+            m.start_pos[2],
+            m.axes_r[0],
+            m.axes_r[1],
+            m.axes_r[2],
+            m.start_v,
+            m.cruise_v,
+            m.accel
+        ));
+    }
+}
+
 /// A fan and its state (fan.py's last_fan_time, last_fan_value; MCU_pwm's last clock).
 struct MFan {
     s: FanSetup,
@@ -187,6 +210,9 @@ pub struct MotionCore {
     /// MKL_RAW_STEPS=FILE: every stepper's steps before compression, and the board positions
     /// the steppers were told, written there at the end.
     raw_steps: Option<(String, Vec<String>)>,
+    /// MKL_TRAPQ_LOG=FILE: every move put on the toolhead's and the extruder's queues, for replaying
+    /// them through another solver (tools/klipper-check --replay).
+    trapq_log: Option<(String, Vec<String>)>,
 }
 
 impl MotionCore {
@@ -217,6 +243,7 @@ impl MotionCore {
             quit: false,
             debug: std::env::var_os("MKL_DEBUG").is_some(),
             raw_steps: std::env::var("MKL_RAW_STEPS").ok().map(|p| (p, Vec::new())),
+            trapq_log: std::env::var("MKL_TRAPQ_LOG").ok().map(|p| (p, Vec::new())),
         }
     }
 
@@ -288,7 +315,7 @@ impl MotionCore {
             }
         }
         self.raw_flush();
-        if let Some((path, lines)) = self.raw_steps.take() {
+        for (path, lines) in self.trapq_log.take().into_iter().chain(self.raw_steps.take()) {
             let mut text = lines.join("\n");
             text.push('\n');
             if let Err(e) = std::fs::write(&path, text) {
@@ -603,8 +630,10 @@ impl MotionCore {
                     ..tm
                 };
                 self.e_trapq.append(&e);
+                log_trapq(&mut self.trapq_log, 'e', &e);
             }
             if m.kinematic {
+                log_trapq(&mut self.trapq_log, 'k', &tm);
                 next = self.trapq.append(&tm);
             } else {
                 next += tm.total_ticks();
