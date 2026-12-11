@@ -512,6 +512,13 @@ Elsewhere:
 |---|---|---|---|
 | sections not ported yet | loaded | skipped with a log line, only with `--allow-unported` (the pilot) | the pilot's stages |
 | writing klippy.log | Klippy's queue logger writes from a thread | the same: a writer thread, lines batched | /usr/data is mounted `sync`; written inline, each line waited for the flash |
+| the G-code file's metadata (layer count, history) | `virtual_sdcard` runs Creality's `metadata.py` with the firmware's Python and blocks Klippy until it ends | the same program, run on a thread; the boards and the API are served while it runs | a Rust reader is still to come (the P4 has no Python) |
+| the file being printed | a reactor timer that pauses between lines while another script waits for the G-code mutex | the main loop runs the file between waiting scripts; the same order | the pilot's single-threaded planning core (1.11) |
+| `time.sleep()` in `virtual_sdcard` (timelapse moves, the end of a print) | blocks the whole of Klippy for that long | a pause of the same length that keeps serving the boards and the API | |
+| JSON files of the file contract (`print_file_name.json`, `pipe.json` ...) | keys in Python's insertion order | keys sorted | the values and their types are the same; master-server reads them as JSON |
+| shaper calibration's PSD | `shaper_calibrate` runs `/usr/bin/calc_psd` in a child process (shared memory `psm_*`) | the same helper, the same protocol, from a low-priority thread; Rust's own PSD only where the helper is missing, and for `low_mem: False` / `MEASURE_AXES_NOISE` (numpy on stock) | |
+| `psm_samples` after a calibration | may be left in `/dev/shm` | deleted; its size always fits every sample (stock's can be 4 bytes short and lose the last sample) | |
+| the calibration's child-process messages ("current nice", "process id") | printed by the child, never reach a client | not sent | |
 
 ## 4. Closed vendor modules: the clean-room process
 

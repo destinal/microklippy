@@ -788,8 +788,16 @@ impl Printer {
                 b == board && msg.name() == resp_s && rt >= sent_at && oid.is_none_or(|o| msg.int("oid") == o)
             };
             let mut found: Option<(Msg, u64)> = None;
-            // until the command is acknowledged; the answer usually comes in the same block
-            let acked = self.wait_for(5 * HOST_HZ, |_, m| match m {
+            // until the command is acknowledged; the answer usually comes in the same block. A
+            // command held back until its min_clock (a TMC write at the end of queued moves) is
+            // waited for that long first: Klippy's raw_send_wait_ack() has no time limit at all.
+            let mut wait = 5 * HOST_HZ;
+            if min_clock > 0 {
+                let due = self.clock_to_print_time(mcu, min_clock);
+                let est = self.est_print_time(now());
+                wait += due.saturating_sub(est).min(3600 * HOST_HZ);
+            }
+            let acked = self.wait_for(wait, |_, m| match m {
                 FromMotion::Ack { notify: n, .. } if *n == notify => Some(()),
                 FromMotion::Msg {
                     board: b,
