@@ -12,6 +12,7 @@
 // This file is part of microklippy and may be distributed under the terms
 // of the GNU GPLv3 license.
 #![cfg_attr(target_os = "none", no_std, no_main)]
+#![cfg_attr(target_arch = "xtensa", feature(asm_experimental_arch))]
 
 extern crate alloc;
 
@@ -380,6 +381,18 @@ mod bare {
     #[cfg(target_arch = "arm")]
     const SYS_EXIT: usize = 1;
 
+    // Xtensa Linux: the number in a2, the arguments in a6, a3, a4 (qemu-xtensa's user mode)
+    #[cfg(target_arch = "xtensa")]
+    pub fn syscall3(n: usize, a: usize, b: usize, c: usize) -> usize {
+        let r;
+        unsafe { core::arch::asm!("syscall", inlateout("a2") n => r, in("a6") a, in("a3") b, in("a4") c) };
+        r
+    }
+    #[cfg(target_arch = "xtensa")]
+    const SYS_WRITE: usize = 13;
+    #[cfg(target_arch = "xtensa")]
+    const SYS_EXIT: usize = 118;
+
     pub fn write(s: &[u8]) {
         syscall3(SYS_WRITE, 1, s.as_ptr() as usize, s.len());
     }
@@ -465,4 +478,15 @@ core::arch::global_asm!(
     "_start:",
     "mov r0, sp",
     "bl entry",
+);
+
+#[cfg(all(target_os = "none", target_arch = "xtensa"))]
+core::arch::global_asm!(
+    ".section .text._start",
+    ".global _start",
+    ".align 4",
+    "_start:",
+    "mov a10, a1",
+    "movi a0, 0",
+    "call8 entry",
 );
