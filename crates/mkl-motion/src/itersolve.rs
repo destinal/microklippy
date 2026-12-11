@@ -13,7 +13,7 @@
 // its tolerances are float32's.
 
 use crate::stepcompress::StepCompress;
-use crate::trapq::{Pos, Segment, TrapQ};
+use crate::trapq::{Pos, Segment, TrapQ, PM_PER_MM};
 use mkl_time::ClockMap;
 
 /// Where the steps go: the step compressor, or a recorder (tests, benchmarks).
@@ -155,11 +155,55 @@ fn rel_mm(p: Pos) -> f32 {
     (hi as f32 * 16_777_216.0 + lo as f32) * 1.0e-9
 }
 
-/// Axis `a` at `t` s into segment `i`, relative to `base` (mm), looked up across segments.
-fn axis_across(tq: &TrapQ, i: usize, t: f32, a: usize, base: &[Pos; 3]) -> f32 {
-    let (j, tj) = tq.locate(i, t);
-    let s = &tq.segments[j];
-    rel_mm(s.start_pos[a] - base[a]) + s.axes_r[a] * s.distance(tj)
+/// Axis `a` at `t2` s less axis `a` at `t` s, both counted from segment `i`'s start (`t` within it),
+/// across segments as far as `t2` reaches (before the first and after the last: standing there).
+/// Input shaping takes its convolution from the current point with this: float32 then holds a
+/// few milliseconds' travel, not two long distances that cancel (a CoreXY belt creeping while x
+/// and y each travel tens of millimetres).
+fn axis_delta(tq: &TrapQ, i: usize, t: f32, t2: f32, a: usize) -> f32 {
+    // travel within a segment from one time to another
+    let span = |m: &Segment, from: f32, to: f32| m.axes_r[a] * ((to - from) * (m.start_v + m.half_accel * (to + from)));
+    // where the next segment starts less where this one ends (pm): nothing, but where a position
+    // was set anew (as trapq.append() places each next part)
+    let jump = |m: &Segment, next: &Segment| {
+        let end = m.start_pos[a] + (m.axes_r[a] * m.distance(m.move_t_s) * PM_PER_MM) as i64;
+        rel_mm(next.start_pos[a] - end)
+    };
+    let s = &tq.segments[i];
+    if (0.0..=s.move_t_s).contains(&t2) {
+        return span(s, t, t2);
+    }
+    let n = tq.segments.len();
+    if t2 > s.move_t_s {
+        let mut acc = span(s, t, s.move_t_s);
+        let mut rem = t2 - s.move_t_s;
+        let mut j = i;
+        while j + 1 < n {
+            let (cur, next) = (&tq.segments[j], &tq.segments[j + 1]);
+            acc += jump(cur, next);
+            if rem <= next.move_t_s {
+                return acc + span(next, 0.0, rem);
+            }
+            acc += span(next, 0.0, next.move_t_s);
+            rem -= next.move_t_s;
+            j += 1;
+        }
+        return acc;
+    }
+    let mut acc = span(s, t, 0.0);
+    let mut back = -t2;
+    let mut j = i;
+    while j > 0 {
+        let (prev, cur) = (&tq.segments[j - 1], &tq.segments[j]);
+        acc -= jump(prev, cur);
+        if back <= prev.move_t_s {
+            return acc + span(prev, prev.move_t_s, prev.move_t_s - back);
+        }
+        acc += span(prev, prev.move_t_s, 0.0);
+        back -= prev.move_t_s;
+        j -= 1;
+    }
+    acc
 }
 
 // ---- pressure advance (kin_extruder.c)
@@ -401,32 +445,28 @@ impl Stepper {
             return rel_mm(m.start_pos[0] - r) + area / (hst * hst);
         }
         let c = self.kin.coeffs();
-        let mut res = rel_mm(self.kin.from_coord(s.start_pos) - r);
-        let d = s.distance(t.min(s.move_t_s));
+        // the commanded position: its coefficients on the axes combined first, so that axes moving
+        // against each other (a CoreXY belt) cancel before float32 rounds them
+        let tc = t.min(s.move_t_s);
+        let k: f32 = c.iter().zip(s.axes_r).map(|(ca, ra)| ca * ra).sum();
+        let mut res = rel_mm(self.kin.from_coord(s.start_pos) - r) + k * s.distance(tc);
         if !self.shaped() {
-            for (ca, ra) in c.iter().zip(s.axes_r) {
-                res += ca * ra * d;
-            }
             return res;
         }
-        // input shaping: x and y each the shaper's convolution of the commanded motion
+        // input shaping: each shaped axis is the shaper's convolution of its motion; the pulses'
+        // amplitudes add up to one, so it is the commanded position plus the pulses' differences
+        // from it
         for (a, &ca) in c.iter().enumerate() {
-            if ca == 0.0 {
-                continue;
-            }
             let p = match a {
                 0 => &self.sx,
                 1 => &self.sy,
-                _ => &Pulses::default(),
+                _ => continue,
             };
-            let v = if p.n == 0 {
-                s.axes_r[a] * d
-            } else {
-                (0..p.n)
-                    .map(|k| p.a[k] * axis_across(tq, i, t + p.t[k], a, &s.start_pos))
-                    .sum()
-            };
-            res += ca * v;
+            if ca == 0.0 || p.n == 0 {
+                continue;
+            }
+            let dv: f32 = (0..p.n).map(|j| p.a[j] * axis_delta(tq, i, tc, t + p.t[j], a)).sum();
+            res += ca * dv;
         }
         res
     }
