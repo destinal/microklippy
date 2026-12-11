@@ -12,8 +12,9 @@ Klipper v0.12), its Octopus v1.1 simulated with Klipper's own firmware build
 for it, and Klipper's `config/generic-bigtreetech-octopus-v1.1.cfg` (serial
 set to the simulated board's `/dev/serial/by-id` name):
 
-    scribbler create NAME generic-cb1 CB1.img cfg=printer.cfg fw.mcu=klipper.bin
-    scribbler hw NAME run mcu simulated --unproven
+    scribbler create NAME generic-cb1 CB1.img cfg=printer.cfg fw.mcu=klipper.bin \
+        run=simulated --unproven
+    scribbler set NAME outside=off
     scribbler start NAME
     scribbler capture NAME start --signals line,endstops,steps,motion
     scribbler gcode NAME FIRMWARE_RESTART      # so the capture sees the connection
@@ -22,17 +23,18 @@ set to the simulated board's `/dev/serial/by-id` name):
 
 ## microklippy's side
 
-The same simulated board, alone, with its line on a Unix socket: scribbler's
-emulator runs one chip from the printer's description (`printer.json` of the
-printer above) with the chip's serial line changed from USB to a UART, so the
-simulated chip speaks on the first `-serial`:
+The same board, alone, with its line on a Unix socket: `scribbler board`
+runs one chip of the printer above by itself (the printer switched off) and
+serves its serial line:
 
-    qemu-system-arm -display none -icount shift=3,sleep=on,align=on \
-        -M printer-boards,desc=printer.json,chip=0,world=world,sim=klipper.bin \
-        -serial unix:mcu.sock,server=on,wait=off -serial null
-
-The simulated axes start where the printer's do (the description's "start"),
-so both runs home from the same place.
-
-    microklippy printer.cfg --serial mcu=unix:mcu.sock --log mkl.log -c G28
+    scribbler board NAME
+    # Its serial line: unix:.../machines/NAME/run-board/serial.sock
+    microklippy printer.cfg --serial mcu=unix:.../serial.sock --log mkl.log -c G28
+    scribbler board NAME stop
     tools/compare_wirelogs.py messages.txt mkl.log
+
+`--port N` serves the line on 127.0.0.1:N instead (`--serial mcu=tcp:127.0.0.1:N`).
+The chip runs as the printer has it: simulated, or emulated with Klipper's own
+firmware build (scribbler then enumerates the chip's USB device and passes on
+its serial data). The simulated axes start where the printer's do, so both
+runs home from the same place; each `scribbler board` starts them afresh.
