@@ -63,6 +63,9 @@ pub enum Cb {
     Buttons(usize),
     /// A TMC UART line (config_tmcuart).
     TmcUart(usize),
+    /// prtouch's step object on the main board, and its pressure object on the bed board.
+    PrtouchStep,
+    PrtouchPres,
 }
 
 pub struct Mcu {
@@ -358,8 +361,12 @@ pub struct Printer {
     pub tmc: crate::tmc::Tmc,
     pub force_move_enabled: bool,
     pub homing_override: Option<crate::homing::HomingOverride>,
+    /// Steppers lent to a module (stepper-lending.md).
+    pub lent: Option<crate::lending::LentState>,
     pub probe: Option<crate::probe::Probe>,
     pub prtouch: Option<crate::prtouch::Prtouch>,
+    /// The motors that are on (the motion core's stepper indices), from its reports.
+    pub motors_on: std::collections::BTreeSet<usize>,
     /// [bed_mesh] (its move transform is gcode_move's when present)
     pub bed_mesh: Option<Box<crate::bed_mesh::BedMesh>>,
     pub manual_probe: Option<crate::manual_probe::ManualProbe>,
@@ -448,8 +455,10 @@ impl Printer {
             tmc: crate::tmc::Tmc::default(),
             force_move_enabled: false,
             homing_override: None,
+            lent: None,
             probe: None,
             prtouch: None,
+            motors_on: std::collections::BTreeSet::new(),
             bed_mesh: None,
             manual_probe: None,
             cfg_pending: Vec::new(),
@@ -531,6 +540,14 @@ impl Printer {
                     None
                 }
                 "stats" => None,
+                "debug_prtouch" | "result_run_step_prtouch" | "result_run_pres_prtouch" | "result_read_pres_prtouch" => {
+                    let (b, mm) = (*board, msg.clone());
+                    if self.prtouch_handle(b, &mm) {
+                        None
+                    } else {
+                        Some(m)
+                    }
+                }
                 "starting" => {
                     let b = *board;
                     if let Some(m) = self.mcus.iter().find(|x| x.board == b) {
@@ -570,6 +587,11 @@ impl Printer {
             }
             FromMotion::StepperEnable { stepper, on, print_time } => {
                 let (s, o, t) = (*stepper, *on, *print_time);
+                if o {
+                    self.motors_on.insert(s);
+                } else {
+                    self.motors_on.remove(&s);
+                }
                 self.tmc_stepper_enable(s, o, t);
                 None
             }
@@ -928,6 +950,7 @@ impl Printer {
             self.setup_extruder()?;
         }
         self.register_core_commands()?;
+        self.register_configfile_commands()?;
         self.register_heater_commands()?;
         self.macros_connect()?;
         // configfile.check_unused_options(): listed (Klippy refuses them; the pilot skips modules)
@@ -1557,6 +1580,8 @@ impl Printer {
                     p.pwm_max = 1.;
                 }
                 Cb::TmcUart(u) => self.tmc_uart_config(u)?,
+                Cb::PrtouchStep => self.prtouch_build_step_config()?,
+                Cb::PrtouchPres => self.prtouch_build_pres_config()?,
                 Cb::Buttons(i) => {
                     // MCU_buttons._build_config()
                     let oid = self.mcus[mcu].create_oid();

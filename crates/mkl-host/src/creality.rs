@@ -500,9 +500,13 @@ impl Printer {
         Ok(())
     }
 
-    /// custom_macro's prtouch.change_hot_min_temp(): with the probe (stage 3 of the pilot).
-    pub fn probe_change_hot_min_temp(&mut self, _t: f64) -> PResult<()> {
-        Err(self.cx("key122", "Unknown config object 'prtouch'", &["prtouch"], None))
+    /// custom_macro's prtouch.change_hot_min_temp().
+    pub fn probe_change_hot_min_temp(&mut self, t: f64) -> PResult<()> {
+        if self.prtouch.is_none() {
+            return Err(self.cx("key122", "Unknown config object 'prtouch'", &["prtouch"], None));
+        }
+        self.prtouch_change_hot_min_temp(t);
+        Ok(())
     }
 
     // ---- heaters (Creality's waits)
@@ -614,7 +618,7 @@ fn cmd_cx_rough_g28(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         c.extruder_temp = Some(et);
         c.g28_ext_temp = g28;
     }
-    // prtouch.change_hot_min_temp(): with the probe (stage 3)
+    // prtouch.change_hot_min_temp()
     p.probe_change_hot_min_temp(g28)?;
     let bt = g.get_float_lim(p, "BED_TEMP", Some(def_b), Some(0.), Some(130.), None, None)?;
     let lc = g.get_int_lim(p, "LEVELING_CALIBRATION", Some(1), Some(0), Some(1))?;

@@ -149,6 +149,17 @@ pub enum ToMotion {
         stepper: usize,
         reset_cmd: Vec<u8>,
     },
+    /// prtouch's enable_steps() / disable_steps(): motors on or off at a print time.
+    EnableSteppers {
+        steppers: Vec<usize>,
+        on: bool,
+        print_time: u64,
+    },
+    /// Steppers lent to a module (no steps generated for them) or taken back.
+    LendSteppers {
+        steppers: Vec<usize>,
+        lent: bool,
+    },
     /// toolhead.set_position(): every stepper's commanded position, keeping its board position.
     SetPosition {
         pos: [Pos; 3],

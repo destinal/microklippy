@@ -168,6 +168,7 @@ impl Printer {
             return Ok(());
         }
         if m.is_kinematic_move {
+            self.check_lent_move(&m.axes_d, m.end_pos)?;
             self.check_move(&mut m)?;
         }
         if m.axes_d[3] != 0.0 {
@@ -698,6 +699,7 @@ impl Printer {
 
     /// M84: steppers off (stepper_enable.motor_off()).
     pub fn motor_off(&mut self) {
+        self.end_lease("a motor-off");
         self.dwell(DISABLE_STALL_TIME);
         let _ = self.get_last_move_time();
         self.motion(ToMotion::MotorOff);

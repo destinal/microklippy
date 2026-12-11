@@ -1,7 +1,8 @@
 # Lending a stepper to a module
 
-Status: design, 2026-12-11, for the K1C pilot's stage 3 (prtouch). Not built
-yet.
+Status: built for the K1C pilot's stage 3 (prtouch), 2026-12-11:
+`crates/mkl-host/src/lending.rs`. Only `Resync::Toolhead` is implemented; prtouch
+borrows Z for each touch group, each G28 Z touch and each board-driven lift.
 
 ## Why
 

@@ -2079,7 +2079,11 @@ fn cmd_bed_mesh_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     p.bm_mut().bmc.profile_name = Some(name);
     p.bed_mesh_set_mesh(None)?;
     p.bmc_update_config(g)?;
-    p.pph_start_probe(bmc_helper, g)
+    // prtouch counts the mesh's points from here (owner's fix of stock bug B2)
+    p.prtouch_mesh_begin(true);
+    let r = p.pph_start_probe(bmc_helper, g);
+    p.prtouch_mesh_begin(false);
+    r
 }
 
 fn cmd_bed_mesh_output(p: &mut Printer, g: &mut GCmd) -> PResult<()> {

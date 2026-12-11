@@ -208,6 +208,7 @@ impl Printer {
         if self.shutdown.is_none() {
             self.shutdown = Some(msg.to_string());
         }
+        self.end_lease("a shutdown");
         self.kx.is_printer_ready = false;
         // the MCUs stop (emergency_stop), the heaters drop
         for m in 0..self.mcus.len() {

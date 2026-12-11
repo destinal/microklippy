@@ -98,6 +98,8 @@ struct MStepper {
     enable: Option<usize>,
     enabled: bool,
     want_active_callback: bool,
+    /// Lent to a module: the board steps it by itself, its step solver is not run.
+    lent: bool,
 }
 
 impl MStepper {
@@ -573,6 +575,7 @@ impl MotionCore {
                     enable: s.enable,
                     enabled: false,
                     want_active_callback: true,
+                    lent: false,
                 });
             }
             ToMotion::AddFan(f) => self.fans.push(MFan {
@@ -604,6 +607,23 @@ impl MotionCore {
                 let r = s.sc.reset(0).and_then(|_| s.sc.queue_msg(reset_cmd));
                 if let Err(e) = r {
                     self.send_up(FromMotion::Error(e.to_string()));
+                }
+            }
+            ToMotion::EnableSteppers { steppers, on, print_time } => {
+                for i in steppers {
+                    if on {
+                        self.motor_enable(i, print_time);
+                    } else {
+                        self.motor_disable(i, print_time);
+                    }
+                }
+            }
+            ToMotion::LendSteppers { steppers, lent } => {
+                if lent {
+                    self.advance_flush_time(self.step_gen_time);
+                }
+                for i in steppers {
+                    self.steppers[i].lent = lent;
                 }
             }
             ToMotion::SetPosition { pos } => {
@@ -802,6 +822,9 @@ impl MotionCore {
     }
 
     fn generate_steps(&mut self, i: usize, flush_time: u64) {
+        if self.steppers[i].lent {
+            return;
+        }
         let tq = if self.steppers[i].is_extruder() {
             &self.e_trapq
         } else {

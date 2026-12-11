@@ -501,13 +501,16 @@ published source):
 | a lost bed board during a probe | `PROBE` never returns, even after the shutdown | the wait ends at the shutdown with "Probing failed due to printer shutdown" (key5) | stock bug |
 | `TEST_SWAP` (debug) | asks the main board's object 0 instead of 4 (works because the board answers anyway) | asks object 4 | stock slip; that one field differs in captures |
 | `START_STEP_PRTOUCH` (debug) | moves Z on the board without telling Klipper | the same move, then Z is marked unhomed | stock bug: Klipper's Z was wrong afterwards |
-| `SAFE_MOVE_Z` | sends only its stop commands, moves nothing | the same (a no-op), kept on purpose | as stock |
+| `SAFE_MOVE_Z` | sends only its stop commands, moves nothing | the same (a no-op), kept on purpose; also with `STA=1` and non-zero `DIS`, `SPD` and `RDO`, where stock would start a pressure-armed move (never seen on the bench) | as stock |
+| `SAFE_DOWN_Z`, in detail | — | a guarded down move of `DOWN_DIS` (5 mm) at the probing speed with the gauges armed, so it stops on contact, then `UP_DIS` (0) up, both on the board; Z is then unhomed | the specification knows only the parameters and the speed |
+| a G28 Z ended by a shutdown | "Homing failed due to printer shutdown" (key4) only for X/Y moves | the same for prtouch's Z homing | follows from the B4 fix |
 
 Elsewhere:
 
 | what | stock | microklippy | why |
 |---|---|---|---|
 | sections not ported yet | loaded | skipped with a log line, only with `--allow-unported` (the pilot) | the pilot's stages |
+| writing klippy.log | Klippy's queue logger writes from a thread | the same: a writer thread, lines batched | /usr/data is mounted `sync`; written inline, each line waited for the flash |
 
 ## 4. Closed vendor modules: the clean-room process
 

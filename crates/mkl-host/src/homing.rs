@@ -56,8 +56,15 @@ impl Printer {
                 if a < 2 {
                     self.home(&[a])?;
                 } else {
-                    // probe.mcu_probe.run_G28_Z(): prtouch (stage 3)
-                    if !self.probe_run_g28_z()? {
+                    // probe.mcu_probe.run_G28_Z()
+                    let r = self.probe_run_g28_z();
+                    if r.is_err() && self.shutdown.is_some() {
+                        return Err(self.cx_raw(
+                            r#"{"code": "key4", "msg": "Homing failed due to printer shutdown"}"#.into(),
+                            "Homing failed due to printer shutdown".into(),
+                        ));
+                    }
+                    if !r? {
                         let m = self.cx_raw(
                             r#"{"code": "key581", "msg":"Error during homing move", "values": []}"#.into(),
                             "Error during homing move".into(),
@@ -87,6 +94,7 @@ impl Printer {
                 self.cfg_pending.len() - 1
             }
         };
+        crate::klog!("save_config: set [{section}] {option} = {value}");
         let opts = &mut self.cfg_pending[i].1;
         match opts.iter_mut().find(|(k, _)| k == option) {
             Some(o) => o.1 = value.to_string(),
@@ -163,6 +171,9 @@ pub fn cmd_force_move(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     crate::klog!("FORCE_MOVE {name} distance={distance:.3} velocity={speed:.3} accel={accel:.3}");
     p.flush_step_generation();
     let _ = p.get_last_move_time();
+    if p.lent.as_ref().is_some_and(|l| l.steppers.contains(&s)) {
+        return Err(format!("FORCE_MOVE: {name} is lent to {}", p.lent.as_ref().unwrap().to));
+    }
     let motion = p.steppers[s].motion;
     p.motion(ToMotion::ForceMove {
         stepper: motion,

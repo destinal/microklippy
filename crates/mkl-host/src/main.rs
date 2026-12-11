@@ -11,12 +11,14 @@
 mod api;
 mod bed_mesh;
 mod clock;
+mod configfile;
 mod creality;
 mod gcode;
 mod gcode_move;
 mod heaters;
 mod homing;
 mod klippy;
+mod lending;
 mod manual_probe;
 mod log;
 mod macros;
@@ -27,6 +29,7 @@ mod port;
 mod printer;
 mod probe;
 mod prtouch;
+mod prtouch_cal;
 mod status;
 mod tmc;
 mod tmc_regs;
@@ -168,6 +171,13 @@ fn main() {
     clock::init();
     let args = parse_args();
     log::init(args.logfile.as_deref());
+    // the release build aborts on a panic: write it and what was logged before into the log
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        klog!("{info}");
+        log::flush();
+        default_hook(info);
+    }));
     klog!("Starting microklippy {} (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
     let mut start_reason = "startup".to_string();
     loop {
@@ -175,11 +185,15 @@ fn main() {
         klog!("Restarting printer: {r:?}");
         match r {
             ExitReason::Exit => break,
-            ExitReason::ErrorExit => std::process::exit(1),
+            ExitReason::ErrorExit => {
+                log::flush();
+                std::process::exit(1)
+            }
             ExitReason::Restart => start_reason = "restart".into(),
             ExitReason::FirmwareRestart => start_reason = "firmware_restart".into(),
         }
     }
+    log::flush();
 }
 
 fn read_config(path: &str) -> Result<(Config, String), String> {
