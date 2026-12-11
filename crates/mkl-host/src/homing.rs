@@ -73,9 +73,40 @@ impl Printer {
         Ok(())
     }
 
-    /// prtouch's run_G28_Z(), until stage 3 ports it.
+    /// probe.mcu_probe.run_G28_Z(): prtouch's Z homing.
     pub fn probe_run_g28_z(&mut self) -> PResult<bool> {
-        Err("G28 Z: prtouch is not ported yet (stage 3 of the K1C pilot)".into())
+        self.prtouch_run_g28_z()
+    }
+
+    /// configfile.set(): staged for SAVE_CONFIG.
+    pub fn configfile_set(&mut self, section: &str, option: &str, value: &str) {
+        let i = match self.cfg_pending.iter().position(|(s, _)| s == section) {
+            Some(i) => i,
+            None => {
+                self.cfg_pending.push((section.to_string(), Vec::new()));
+                self.cfg_pending.len() - 1
+            }
+        };
+        let opts = &mut self.cfg_pending[i].1;
+        match opts.iter_mut().find(|(k, _)| k == option) {
+            Some(o) => o.1 = value.to_string(),
+            None => opts.push((option.to_string(), value.to_string())),
+        }
+        self.cfg_status_cache = None;
+    }
+
+    /// configfile.remove_section()
+    pub fn configfile_remove_section(&mut self, section: &str) {
+        if let Some(i) = self.cfg_pending.iter().position(|(s, _)| s == section) {
+            self.cfg_pending.remove(i);
+        } else if self.cfg.has_section(section) && !self.cfg_remove_sections.iter().any(|s| s == section) {
+            self.cfg_remove_sections.push(section.to_string());
+        }
+        self.cfg_status_cache = None;
+    }
+
+    pub fn cfg_save_pending(&self) -> bool {
+        !self.cfg_pending.is_empty() || !self.cfg_remove_sections.is_empty()
     }
 }
 

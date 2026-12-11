@@ -203,14 +203,15 @@ impl Printer {
             if self.cr.fan_feedback.is_some() {
                 v.push("get_cx_fan_status".to_string());
             }
-            if self.has_bed_mesh_section() {
+            if self.bed_mesh.is_some() {
                 v.push("get_mesh".to_string());
+                v.push("update_mesh".to_string());
             }
         }
         v
     }
 
-    pub fn vendor_endpoint(&mut self, client: u64, id: &Value, method: &str, _params: &Value) -> PResult<Option<Value>> {
+    pub fn vendor_endpoint(&mut self, client: u64, id: &Value, method: &str, params: &Value) -> PResult<Option<Value>> {
         if !self.profile.creality {
             return Ok(None);
         }
@@ -230,12 +231,9 @@ impl Printer {
                 dict(vec![])
             }
             "get_cx_fan_status" if self.cr.fan_feedback.is_some() => self.fan_feedback_status(),
-            // bed_mesh's endpoint (1.3.3.46): the probed matrix of the loaded mesh; with none
-            // loaded Creality's code logs the error and answers an empty matrix
-            "get_mesh" if self.has_bed_mesh_section() => dict(vec![(
-                "probed_matrix",
-                Value::from(vec![Value::from(Vec::<Value>::new())]),
-            )]),
+            // bed_mesh's endpoints (1.3.3.46)
+            "get_mesh" if self.bed_mesh.is_some() => self.bed_mesh_get_mesh(),
+            "update_mesh" if self.bed_mesh.is_some() => self.bed_mesh_update_mesh(params)?,
             "getBootLoaderVersion" if pr => {
                 let v = self.mcus.first().and_then(|m| m.dict.constants.get("software_version").cloned()).unwrap_or_default();
                 dict(vec![("software_version", Value::from(v.trim_matches('"')))])
@@ -306,10 +304,6 @@ impl Printer {
             let _ = std::fs::remove_file(&eo);
         }
         dict(vec![("file_state", Value::Bool(file_state)), ("eeprom_state", Value::Bool(eeprom_state))])
-    }
-
-    pub fn has_bed_mesh_section(&self) -> bool {
-        self.cfg.has_section("bed_mesh")
     }
 
     // ---- custom_macro

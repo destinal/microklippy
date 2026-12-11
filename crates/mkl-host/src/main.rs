@@ -9,6 +9,7 @@
 // GNU General Public License version 3.
 
 mod api;
+mod bed_mesh;
 mod clock;
 mod creality;
 mod gcode;
@@ -16,6 +17,7 @@ mod gcode_move;
 mod heaters;
 mod homing;
 mod klippy;
+mod manual_probe;
 mod log;
 mod macros;
 mod motion;
@@ -23,6 +25,8 @@ mod msgs;
 mod objects;
 mod port;
 mod printer;
+mod probe;
+mod prtouch;
 mod status;
 mod tmc;
 mod tmc_regs;
@@ -289,6 +293,8 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         p.setup_motion();
         p.tmc_connect();
         p.query_stepper_positions()?;
+        // bed_mesh's klippy:connect
+        p.bed_mesh_connect()?;
         Ok(())
     })();
     if let Err(e) = r {
@@ -374,6 +380,8 @@ impl Printer {
     /// klippy:ready: the timers, the state, "Klipper state: Ready".
     fn ready(&mut self) {
         self.kx.is_printer_ready = true;
+        // gcode_move's klippy:ready: the position through the move transform
+        self.reset_last_position();
         let t = now();
         if !self.obj.heater_fans.is_empty() {
             self.register_timer(Printer::heater_fans_timer, 0, t);

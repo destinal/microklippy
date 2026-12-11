@@ -473,11 +473,41 @@ the Hi, Ender-3 V4 and SPARKX i7: `creality-k1` is the first of a
   "PID parameters:", "Probing mesh point", "Done printing file", ...): these
   are upstream texts, kept word for word in every profile anyway.
 
-No switch changes what is sent to the MCUs or when: the K1's MCU-side
-changes are logging and priorities only. (Not so for every Creality line:
+One switch changes what is sent to the MCUs: the K1's Klippy has an older
+`MCU_trsync.start()` (reports every 0.4 of the timeout from the start clock,
+no per-MCU report offset, extended after 0.8 of that; `report_ticks`
+12000000 on the K1C's main board where current Klipper sends 9000000),
+found in gate 2's capture. Otherwise the K1's MCU-side changes are logging
+and priorities only. (Not so for every Creality line:
 the Nebula firmware folds out-of-range step sequences back instead of
 stopping, and the SPARKX i7 filters steps and throttles on a new MCU query;
 those become switches in their own profiles.)
+
+### 3.4 Differences from stock (`creality-k1`, the K1C pilot)
+
+Every place where microklippy on the K1C deliberately does not do what
+Creality's Klippy does, so that comparisons with stock stay explainable.
+Unintended differences are bugs and are not listed here.
+
+prtouch (decided by the owner, 2026-12-11; prtouch is ported clean-room, from
+a specification of the compiled module and the bench, never from Creality's
+published source):
+
+| what | stock | microklippy | why |
+|---|---|---|---|
+| `SAFE_DOWN_Z` | crashes every time (an internal error, Klippy shuts down) | does what the command is for, per the specification; a G-code error where the specification cannot say; never a shutdown | stock bug |
+| a mesh after earlier probes without a G28 | crashes at its 25th probe: the count of probes runs from the last G28, not from the mesh's start | the mesh's points are counted from its own `BED_MESH_CALIBRATE` | stock bug; the screen homes first, so its flows are unchanged |
+| a probe that never triggers | G28 Z retries for ever, silently, each try driving Z 306 mm down | untriggered tries count against `tri_try_max_times`; then the module's "no trigger" error (key533) | stock bug, a safety matter on a real printer |
+| a lost bed board during a probe | `PROBE` never returns, even after the shutdown | the wait ends at the shutdown with "Probing failed due to printer shutdown" (key5) | stock bug |
+| `TEST_SWAP` (debug) | asks the main board's object 0 instead of 4 (works because the board answers anyway) | asks object 4 | stock slip; that one field differs in captures |
+| `START_STEP_PRTOUCH` (debug) | moves Z on the board without telling Klipper | the same move, then Z is marked unhomed | stock bug: Klipper's Z was wrong afterwards |
+| `SAFE_MOVE_Z` | sends only its stop commands, moves nothing | the same (a no-op), kept on purpose | as stock |
+
+Elsewhere:
+
+| what | stock | microklippy | why |
+|---|---|---|---|
+| sections not ported yet | loaded | skipped with a log line, only with `--allow-unported` (the pilot) | the pilot's stages |
 
 ## 4. Closed vendor modules: the clean-room process
 

@@ -161,6 +161,7 @@ impl Printer {
             "custom_macro" => return self.custom_macro_status(),
             // until stage 3 ports them: the state of a printer that has not probed (as stock
             // Klippy reports it then)
+            "probe" if self.probe.is_some() => return self.probe_status(),
             "probe" if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") => {
                 return Some(dict(vec![
                     ("last_query", Value::Bool(false)),
@@ -168,6 +169,7 @@ impl Printer {
                     ("z_offset", Value::Float(0.)),
                 ]))
             }
+            "manual_probe" if self.manual_probe.is_some() => return self.manual_probe_status(),
             "manual_probe" if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") => {
                 return Some(dict(vec![
                     ("is_active", Value::Bool(false)),
@@ -176,17 +178,8 @@ impl Printer {
                     ("z_position_upper", Value::None),
                 ]))
             }
-            "bed_mesh" if self.cfg.has_section("bed_mesh") => {
-                let empty = || Value::from(vec![Value::from(Vec::<Value>::new())]);
-                return Some(dict(vec![
-                    ("profile_name", Value::from("")),
-                    ("mesh_min", Value::from(vec![Value::Float(0.), Value::Float(0.)])),
-                    ("mesh_max", Value::from(vec![Value::Float(0.), Value::Float(0.)])),
-                    ("probed_matrix", empty()),
-                    ("mesh_matrix", empty()),
-                    ("profiles", dict(vec![])),
-                ]));
-            }
+            // profile_name, mesh_min, mesh_max, probed_matrix, mesh_matrix, profiles
+            "bed_mesh" if self.bed_mesh.is_some() => return self.bed_mesh_status(),
             "fan_feedback" if self.cr.fan_feedback.is_some() => return Some(self.fan_feedback_status()),
             _ => {}
         }
@@ -294,8 +287,19 @@ impl Printer {
             ("config", Value::Dict(Rc::new(raw))),
             ("settings", Value::Dict(Rc::new(settings))),
             ("warnings", Value::from(Vec::<Value>::new())),
-            ("save_config_pending", Value::Bool(false)),
-            ("save_config_pending_items", dict(vec![])),
+            ("save_config_pending", Value::Bool(self.cfg_save_pending())),
+            (
+                "save_config_pending_items",
+                Value::Dict(Rc::new(
+                    self.cfg_pending
+                        .iter()
+                        .map(|(s, o)| {
+                            let opts = o.iter().map(|(k, v)| (Value::from(k.as_str()), Value::from(v.as_str()))).collect();
+                            (Value::from(s.as_str()), Value::Dict(Rc::new(opts)))
+                        })
+                        .collect(),
+                )),
+            ),
         ])
     }
 }

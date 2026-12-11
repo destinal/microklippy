@@ -411,19 +411,54 @@ impl Printer {
         }
     }
 
-    /// _do_enable() of the drivers whose motor went on (run from the main loop).
+    /// _do_enable() of the drivers whose motor went on (run from the main loop). Klippy runs
+    /// one greenlet per driver, and the TMC UART lines of a board share one mutex, held for
+    /// each register access: drivers enabled together take turns, one register each.
     pub fn tmc_run_enables(&mut self) {
-        while let Some(d) = self.tmc.enable_pending.pop() {
-            let r = (|| -> PResult<()> {
-                if let Some(t) = self.tmc.drivers[d].toff {
-                    self.tmc.drivers[d].fields.set_field("toff", t);
+        enum Op {
+            Set(String, u32),
+            Check(&'static str, bool),
+        }
+        let mut jobs: Vec<(usize, std::collections::VecDeque<Op>)> = Vec::new();
+        // a driver enabled while others wait for the mutex queues behind them
+        let take_pending = |p: &mut Printer, jobs: &mut Vec<(usize, std::collections::VecDeque<Op>)>| {
+            while let Some(d) = p.tmc.enable_pending.pop() {
+                if jobs.iter().any(|(x, _)| *x == d) {
+                    continue;
                 }
-                self.tmc_init_registers(d, None)?;
-                self.tmc_start_checks(d)?;
-                Ok(())
-            })();
-            if let Err(e) = r {
-                self.invoke_shutdown(&e);
+                if let Some(t) = p.tmc.drivers[d].toff {
+                    p.tmc.drivers[d].fields.set_field("toff", t);
+                }
+                let mut ops: std::collections::VecDeque<Op> =
+                    p.tmc.drivers[d].fields.registers.clone().into_iter().map(|(r, v)| Op::Set(r, v)).collect();
+                ops.push_back(Op::Check("DRV_STATUS", false));
+                ops.push_back(Op::Check("GSTAT", true));
+                jobs.push((d, ops));
+            }
+        };
+        take_pending(self, &mut jobs);
+        while !jobs.is_empty() {
+            let mut i = 0;
+            while i < jobs.len() {
+                let d = jobs[i].0;
+                let op = jobs[i].1.pop_front();
+                let r = match op {
+                    Some(Op::Set(reg, v)) => self.tmc_set_register(d, &reg, v, None),
+                    Some(Op::Check(reg, clear)) => self.tmc_check_reg(d, reg, clear).map(|_| ()),
+                    None => Ok(()),
+                };
+                if let Err(e) = r {
+                    self.invoke_shutdown(&e);
+                    jobs.remove(i);
+                    continue;
+                }
+                if jobs[i].1.is_empty() {
+                    self.tmc.drivers[d].checking = true;
+                    jobs.remove(i);
+                } else {
+                    i += 1;
+                }
+                take_pending(self, &mut jobs);
             }
         }
     }
@@ -492,15 +527,6 @@ impl Printer {
                 self.tmc_set_register(d, reg, val & err_mask, None)?;
             }
         }
-    }
-
-    fn tmc_start_checks(&mut self, d: usize) -> PResult<()> {
-        self.tmc_check_reg(d, "DRV_STATUS", false)?;
-        self.tmc_check_reg(d, "GSTAT", true)?;
-        if !self.tmc.drivers[d].checking {
-            self.tmc.drivers[d].checking = true;
-        }
-        Ok(())
     }
 
     /// The once-a-second check of every running driver.

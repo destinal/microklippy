@@ -433,6 +433,9 @@ impl Printer {
             };
             if let Err(e) = self.dispatch(&mut g) {
                 self.respond_error(&e);
+                // gcode:command_error's handlers: gcode_move's, then the probe's
+                self.reset_last_position();
+                self.probe_handle_command_error();
                 return Err(e);
             }
         }
@@ -693,13 +696,27 @@ impl Printer {
 
     // ---- gcode_move
 
-    fn reset_last_position(&mut self) {
-        self.gm.last_position = self.gm_position_from_toolhead();
+    /// gcode_move.reset_last_position() (only once the printer is ready, as in Klippy).
+    pub fn reset_last_position(&mut self) {
+        if self.kx.is_printer_ready {
+            self.gm.last_position = self.gm_position_from_toolhead();
+        }
     }
 
-    /// The toolhead's position through the move transforms (none yet).
-    fn gm_position_from_toolhead(&self) -> [Pos; 4] {
+    /// position_with_transform(): bed_mesh's get_position when it set the move transform.
+    fn gm_position_from_toolhead(&mut self) -> [Pos; 4] {
+        if self.bed_mesh.is_some() {
+            return self.bed_mesh_get_position();
+        }
         self.th.commanded_pos
+    }
+
+    /// move_with_transform(): bed_mesh's move when it set the move transform, else the toolhead's.
+    pub fn gm_move_with_transform(&mut self, pos: [Pos; 4], speed: f64) -> PResult<()> {
+        if self.bed_mesh.is_some() {
+            return self.bed_mesh_move(pos, speed);
+        }
+        self.move_to(pos, speed)
     }
 
     pub fn gm_reset_after_homing(&mut self) {
@@ -734,7 +751,7 @@ impl Printer {
         }
         let pos = self.gm.last_position;
         let speed = self.gm.speed;
-        self.move_to(pos, speed)
+        self.gm_move_with_transform(pos, speed)
     }
 
     fn cmd_arc(&mut self, g: &mut GCmd, clockwise: bool) -> PResult<()> {
@@ -993,7 +1010,7 @@ fn cmd_set_gcode_offset(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             p.gm.last_position[i] += move_delta[i];
         }
         let pos = p.gm.last_position;
-        p.move_to(pos, speed)?;
+        p.gm_move_with_transform(pos, speed)?;
     }
     Ok(())
 }
@@ -1025,7 +1042,7 @@ fn cmd_restore_gcode_state(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         let mut pos = st.last_position;
         pos[3] = p.gm.last_position[3];
         p.gm.last_position = pos;
-        p.move_to(pos, speed)?;
+        p.gm_move_with_transform(pos, speed)?;
     }
     Ok(())
 }
@@ -1034,7 +1051,11 @@ fn cmd_get_position(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     p.wait_moves();
     let mut mcu = Vec::new();
     let mut stp = Vec::new();
+    // kin.get_steppers(): the kinematic steppers only (not the extruder's)
     for s in 0..p.steppers.len() {
+        if Some(s) == p.extruder_stepper {
+            continue;
+        }
         let st = p.sync(Some((p.steppers[s].motion, 0)));
         let name = p.steppers[s].name.clone();
         mcu.push(format!("{name}:{}", st.mcu_pos));
@@ -1044,15 +1065,16 @@ fn cmd_get_position(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     let gp = p.gm.last_position;
     let b = p.gm.base_position;
     let xyze = |v: [Pos; 4]| format!("X:{:.6} Y:{:.6} Z:{:.6} E:{:.6}", pos_mm(v[0]), pos_mm(v[1]), pos_mm(v[2]), pos_mm(v[3]));
+    let xyz = |v: [Pos; 4]| format!("X:{:.6} Y:{:.6} Z:{:.6}", pos_mm(v[0]), pos_mm(v[1]), pos_mm(v[2]));
     let msg = format!(
         "mcu: {}\nstepper: {}\nkinematic: {}\ntoolhead: {}\ngcode: {}\ngcode base: {}\ngcode homing: {}",
         mcu.join(" "),
         stp.join(" "),
-        xyze(c),
+        xyz(c),
         xyze(c),
         xyze(gp),
         xyze(b),
-        xyze(p.gm.homing_position)
+        xyz(p.gm.homing_position)
     );
     p.respond_info(&msg, true);
     Ok(())

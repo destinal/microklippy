@@ -358,6 +358,15 @@ pub struct Printer {
     pub tmc: crate::tmc::Tmc,
     pub force_move_enabled: bool,
     pub homing_override: Option<crate::homing::HomingOverride>,
+    pub probe: Option<crate::probe::Probe>,
+    pub prtouch: Option<crate::prtouch::Prtouch>,
+    /// [bed_mesh] (its move transform is gcode_move's when present)
+    pub bed_mesh: Option<Box<crate::bed_mesh::BedMesh>>,
+    pub manual_probe: Option<crate::manual_probe::ManualProbe>,
+    /// configfile's autosave: options staged for SAVE_CONFIG, by section (status_save_pending)
+    pub cfg_pending: Vec<(String, Vec<(String, String)>)>,
+    /// configfile's status_remove_sections
+    pub cfg_remove_sections: Vec<String>,
 }
 
 impl Printer {
@@ -439,6 +448,12 @@ impl Printer {
             tmc: crate::tmc::Tmc::default(),
             force_move_enabled: false,
             homing_override: None,
+            probe: None,
+            prtouch: None,
+            bed_mesh: None,
+            manual_probe: None,
+            cfg_pending: Vec::new(),
+            cfg_remove_sections: Vec::new(),
         }
     }
 
@@ -965,6 +980,10 @@ impl Printer {
                 self.force_move_enabled = on;
             }
             ("homing_override", false) => self.load_homing_override(name)?,
+            ("prtouch_v2", false) if self.profile.creality => self.load_prtouch(name)?,
+            ("bed_mesh", false) => self.load_bed_mesh(name)?,
+            // [bed_mesh NAME]: stored profiles, read by [bed_mesh]'s ProfileManager
+            ("bed_mesh", true) if self.cfg.has_section("bed_mesh") => {}
             ("idle_timeout", false) => self.load_idle_timeout(name)?,
             ("gcode_macro", true) => self.load_gcode_macro(name)?,
             ("delayed_gcode", true) => self.load_delayed_gcode(name)?,

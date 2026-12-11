@@ -364,10 +364,16 @@ impl Printer {
             let tclock = self.print_time_to_clock(tr.mcu, print_time);
             let expire_ticks = m.seconds_to_clock(expire_timeout) as u64;
             let expire_clock = tclock + expire_ticks;
-            let report_ticks = m.seconds_to_clock(expire_timeout * 0.3) as u64;
-            let report_offset = i as f64 / ntr as f64;
-            let report_clock = tclock + (report_ticks as f64 * report_offset + 0.5) as u64;
-            let min_extend_ticks = (report_ticks as f64 * 0.8 + 0.5) as u64;
+            // Creality's K1 Klippy has the older MCU_trsync.start(): reports every 0.4 of the
+            // timeout from the start clock (no per-MCU offset), extended after 0.8 of that
+            let (report_ticks, report_clock, min_extend_ticks) = if self.profile.creality {
+                let rt = m.seconds_to_clock(expire_timeout * 0.4) as u64;
+                (rt, tclock, m.seconds_to_clock(expire_timeout * 0.4 * 0.8) as u64)
+            } else {
+                let rt = m.seconds_to_clock(expire_timeout * 0.3) as u64;
+                let report_offset = i as f64 / ntr as f64;
+                (rt, tclock + (rt as f64 * report_offset + 0.5) as u64, (rt as f64 * 0.8 + 0.5) as u64)
+            };
             setups.push(TrsyncSetup {
                 board: m.board,
                 oid: tr.oid,
