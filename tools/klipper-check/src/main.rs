@@ -376,7 +376,27 @@ fn replay(args: &[String]) {
             k.push(tm)
         }
     }
-    println!("{} toolhead moves, {} extruder moves from {path}", k.len(), e.len());
+    // (the toolhead's queue from its last jump on: where a homing set the position anew)
+    let end_of = |m: &TrapMove| -> [Pos; 3] {
+        let mut q = TrapQ::new();
+        q.append(m);
+        let s = q.segments.back().unwrap();
+        let d = s.distance(s.move_t_s);
+        core::array::from_fn(|a| s.start_pos[a] + (s.axes_r[a] * d * 1.0e9) as i64)
+    };
+    let jump = (1..k.len())
+        .rev()
+        .find(|&j| {
+            let e = end_of(&k[j - 1]);
+            (0..3).any(|a| (e[a] - k[j].start_pos[a]).abs() > 1_000_000)
+        })
+        .unwrap_or(0);
+    let k: Vec<TrapMove> = k[jump..].to_vec();
+    println!(
+        "{} toolhead moves (from the last homing on), {} extruder moves from {path}",
+        k.len(),
+        e.len()
+    );
     let cases = [
         Case {
             name: "x",
