@@ -58,6 +58,23 @@ impl ClockMap {
         }
     }
 
+    /// Board ticks a host tick, with 64 bits of fraction (`clock_frac` and this give later clocks
+    /// with multiplications only, exactly as `clock` would).
+    pub fn rate_q64(&self) -> u128 {
+        ((self.num as u128) << 64) / self.den as u128
+    }
+
+    /// The board clock at host tick t (as `clock`) and the fraction of a tick past it (64 bits).
+    /// Later clocks: clock + ((frac + dt * rate_q64) >> 64).
+    pub fn clock_frac(&self, t: u64) -> (u64, u64) {
+        if t < self.t0 {
+            return (self.clock(t), 0);
+        }
+        let r = (t - self.t0) as u128 * self.num as u128;
+        let den = self.den as u128;
+        (self.c0 + (r / den) as u64, (((r % den) << 64) / den) as u64)
+    }
+
     /// The host tick of a board clock (rounded to the nearest tick).
     pub fn time(&self, clock: u64) -> u64 {
         let half = self.num as u128 / 2;

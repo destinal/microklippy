@@ -143,8 +143,12 @@ impl Kin {
     }
 }
 
+/// A position difference (pm) in mm, float32. In two parts that each convert in hardware on a
+/// 32-bit processor with a single-precision FPU (no 64-bit or double-precision helper).
 fn rel_mm(p: Pos) -> f32 {
-    (p as f64 * 1.0e-9) as f32
+    let hi = (p >> 24) as i32;
+    let lo = (p & 0xff_ffff) as i32;
+    (hi as f32 * 16_777_216.0 + lo as f32) * 1.0e-9
 }
 
 /// Axis `a` at `t` s into segment `i`, relative to `base` (mm), looked up across segments.
@@ -161,8 +165,31 @@ fn axis_across(tq: &TrapQ, i: usize, t: f32, a: usize, base: &[Pos; 3]) -> f32 {
 // interval is integrated here from its own start (u = t - start): the same
 // integrals, arranged for float32.
 
+/// Klipper's own arrangement (kin_extruder.c), for comparing the cost (feature pa-absolute-form).
+#[cfg(feature = "pa-absolute-form")]
+fn pa_move_integrate(m: &Segment, pa: f32, base: f32, start: f32, end: f32, time_offset: f32) -> f32 {
+    let start = start.max(0.0);
+    let end = end.min(m.move_t_s);
+    let pa = if m.axes_r[1] != 0.0 { pa } else { 0.0 };
+    let base = base + pa * m.start_v;
+    let start_v = m.start_v + pa * 2.0 * m.half_accel;
+    let ha = m.half_accel;
+    let integrate = |b: f32, v: f32, a: f32, s: f32, e: f32| {
+        let (half_v, sixth_a) = (0.5 * v, (1.0 / 3.0) * a);
+        e * (b + e * (half_v + e * sixth_a)) - s * (b + s * (half_v + s * sixth_a))
+    };
+    let integrate_time = |b: f32, v: f32, a: f32, s: f32, e: f32| {
+        let (half_b, third_v, eighth_a) = (0.5 * b, (1.0 / 3.0) * v, 0.25 * a);
+        e * e * (half_b + e * (third_v + e * eighth_a)) - s * s * (half_b + s * (third_v + s * eighth_a))
+    };
+    let iext = integrate(base, start_v, ha, start, end);
+    let wgt_ext = integrate_time(base, start_v, ha, start, end);
+    wgt_ext - time_offset * iext
+}
+
 /// The integral over [start, end] (within move m, which starts `base` mm from the reference)
 /// of (t - time_offset) * pa_position(t) (pa_move_integrate()'s wgt_ext - time_offset * iext).
+#[cfg(not(feature = "pa-absolute-form"))]
 fn pa_move_integrate(m: &Segment, pa: f32, base: f32, start: f32, end: f32, time_offset: f32) -> f32 {
     let start = start.max(0.0);
     let end = end.min(m.move_t_s);
@@ -246,6 +273,11 @@ pub struct Stepper {
     pub last_flush_time: u64,
     last_move_time: u64,
     pub clock_map: ClockMap,
+    /// A recent print time, its board clock and the fraction of a tick past it, exact: the clocks
+    /// near it are counted from it at the board's rate (multiplications, no division).
+    clock_ref: (u64, u64, u64),
+    rate: u128,
+    step_mm: f32,
 }
 
 impl Stepper {
@@ -261,11 +293,24 @@ impl Stepper {
             last_flush_time: 0,
             last_move_time: 0,
             clock_map,
+            clock_ref: (u64::MAX, 0, 0),
+            rate: clock_map.rate_q64(),
+            step_mm: (rd_pm as f64 / spr as f64 / 1e9) as f32,
         }
     }
 
+    /// The reference for clocks from print time `t` on (refreshed if `t` is a second or more past it).
+    fn clock_ref_for(&mut self, t: u64) -> (u64, u64, u64) {
+        let (rt, _, _) = self.clock_ref;
+        if t < rt || t - rt >= 1_000_000_000 {
+            let (c, f) = self.clock_map.clock_frac(t);
+            self.clock_ref = (t, c, f);
+        }
+        self.clock_ref
+    }
+
     pub fn step_dist_mm(&self) -> f32 {
-        (self.rd_pm as f64 / self.spr as f64 / 1e9) as f32
+        self.step_mm
     }
 
     /// Sets the input shaper of an axis (input_shaper_set_shaper_params()); ignored on a
@@ -324,6 +369,10 @@ impl Stepper {
     }
 
     pub fn commanded_pos(&self) -> Pos {
+        if self.rd_pm % self.spr == 0 {
+            // (a whole number of pm a step: no 128-bit division)
+            return self.anchor + self.steps * (self.rd_pm / self.spr);
+        }
         self.anchor + (self.steps as i128 * self.rd_pm as i128 / self.spr as i128) as i64
     }
 
@@ -345,20 +394,17 @@ impl Stepper {
             return rel_mm(m.start_pos[0] - r) + area / (hst * hst);
         }
         let c = self.kin.coeffs();
-        let base: Pos = (0..3)
-            .map(|a| if c[a] == 0.0 { 0 } else { c[a] as i64 * s.start_pos[a] })
-            .sum();
-        let mut res = rel_mm(base - r);
+        let mut res = rel_mm(self.kin.from_coord(s.start_pos) - r);
         let d = s.distance(t.min(s.move_t_s));
         if !self.shaped() {
-            for a in 0..3 {
-                res += c[a] * s.axes_r[a] * d;
+            for (ca, ra) in c.iter().zip(s.axes_r) {
+                res += ca * ra * d;
             }
             return res;
         }
         // input shaping: x and y each the shaper's convolution of the commanded motion
-        for a in 0..3 {
-            if c[a] == 0.0 {
+        for (a, &ca) in c.iter().enumerate() {
+            if ca == 0.0 {
                 continue;
             }
             let p = match a {
@@ -373,7 +419,7 @@ impl Stepper {
                     .map(|k| p.a[k] * axis_across(tq, i, t + p.t[k], a, &s.start_pos))
                     .sum()
             };
-            res += c[a] * v;
+            res += ca * v;
         }
         res
     }
@@ -405,11 +451,17 @@ impl Stepper {
             (abs_end.saturating_sub(m.print_time) as f32 * 1.0e-9).min(m.move_t_s)
         };
         let r = self.commanded_pos();
+        // each step's clock from a reference near the segment, at the board's rate: what
+        // ClockMap::clock gives, with multiplications only
+        let (ref_t, ref_clock, ref_frac) = self.clock_ref_for(m.print_time);
+        let base_dt = m.print_time - ref_t;
+        let rate = self.rate;
         let step = self.step_dist_mm();
         let half_step = 0.5 * step;
-        let mut taken: i64 = 0;
+        // (the steps of one range fit in 32 bits: a float conversion in hardware)
+        let mut taken: i32 = 0;
         let mut sdir = sc.step_dir() != 0;
-        let target_of = |taken: i64, sdir: bool| taken as f32 * step + if sdir { half_step } else { -half_step };
+        let target_of = |taken: i32, sdir: bool| taken as f32 * step + if sdir { half_step } else { -half_step };
         let mut target = target_of(taken, sdir);
         let (mut og_t, mut og_p) = (start, 0f32);
         let (mut g_t, mut g_p) = (start, 0f32);
@@ -469,7 +521,13 @@ impl Stepper {
                 }
             }
             // the step: submit it
-            let clock = self.clock_map.clock(m.print_time + (g_t * 1.0e9) as u64);
+            let dt = base_dt
+                + if g_t < 4.0 {
+                    (g_t * 1.0e9) as u32 as u64
+                } else {
+                    (g_t as f64 * 1.0e9) as u64
+                };
+            let clock = ref_clock + ((ref_frac as u128 + dt as u128 * rate) >> 64) as u64;
             sc.append(sdir as u8, clock)?;
             taken += if sdir { 1 } else { -1 };
             target = target_of(taken, sdir);
@@ -484,7 +542,7 @@ impl Stepper {
             have_bracket = false;
             check_oscillate = false;
         }
-        self.steps += taken;
+        self.steps += taken as i64;
         Ok(())
     }
 

@@ -8,3 +8,8 @@ license.workspace = true
 [dependencies]
 libm.workspace = true
 mkl-time = { path = "../mkl-time" }
+
+[features]
+# Klipper's own arrangement of the pressure advance integrals (absolute times within a move),
+# for comparing its cost; less exact in float32 on long moves
+pa-absolute-form = []

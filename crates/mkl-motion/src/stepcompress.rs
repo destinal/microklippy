@@ -71,6 +71,9 @@ pub struct StepCompress {
     history: VecDeque<History>, // newest first
     /// Clock span of the step+dir+step filter (SDS_FILTER_TIME of the board clock).
     sds_filter_ticks: u64,
+    /// Every step as it is queued (after the step+dir+step filter, before compression), when
+    /// asked for: (clock, direction) - for comparing step generation with another host's.
+    pub record: Option<Vec<(u64, u8)>>,
 }
 
 fn idiv_up(n: i32, d: i32) -> i32 {
@@ -115,6 +118,7 @@ impl StepCompress {
             last_position: 0,
             history: VecDeque::new(),
             sds_filter_ticks,
+            record: None,
         }
     }
 
@@ -354,6 +358,9 @@ impl StepCompress {
     }
 
     fn queue_append(&mut self) -> Result<(), &'static str> {
+        if let Some(r) = self.record.as_mut() {
+            r.push((self.next_step_clock, self.next_step_dir));
+        }
         if self.next_step_dir as i8 != self.sdir {
             self.set_next_step_dir(self.next_step_dir)?;
         }
