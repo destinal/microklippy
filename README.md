@@ -78,16 +78,21 @@ The gate (docs/roadmap.md) and the results:
   The gate's bound there is 25 us plus the solver difference for that move.
   The steps the board ran for each host (both compressed) are within 25.5 us
   of each other.
-- **One exception: CoreXY with mzv.** On the B belt, one step out of 258,196
-  comes 52.85 us from Klipper's, where the bound is 28.8 us; its neighbours
-  are within 2 us. B turns round there, during a near-diagonal move that x
-  and y shape differently (50 and 45 Hz), and crosses the same step boundary
-  twice, 15.8 ms apart. That step's time is extremely sensitive: changing
-  shaper_freq_x from 50 to 50.001 Hz (about 160 ns of the shaper's timing)
-  moves it by 83 us. On microklippy's own moves, Klipper's C places it within
-  4 us of microklippy's step. The difference therefore comes from the move
-  times, which Klipper keeps in double precision and microklippy in whole
-  nanoseconds, not from the step solver.
+- **One step listed as nearly still: CoreXY with mzv, B belt step 72562**
+  (of 258,196). The gate lists such steps rather than failing them; the
+  owner accepted this one on 2026-12-11.
+  - It comes 52.85 us from Klipper's sent step, where gate 1's bound is
+    28.8 us. Its neighbours are within 2 us.
+  - B turns round there, during a near-diagonal move that x and y shape
+    differently (50 and 45 Hz), and crosses the same step boundary twice,
+    15.8 ms apart.
+  - The roadmap's test flags it. With shaper_freq_x scaled from 50 to
+    50.001 Hz, it moves by 83.1 us, against 3.1 and 0.13 us for its
+    neighbours (steps 72561 and 72563).
+  - On microklippy's own queue, Klipper's C places it within 3.8 us. The
+    difference therefore comes from the move times, which Klipper keeps in
+    double precision and microklippy in whole nanoseconds, not from the step
+    solver.
 - **The step solver against Klipper's C.** `tools/klipper-check --replay`
   runs each print's recorded move queues through both solvers. The counts
   and directions are identical, and the 99.9th percentile is at most 0.47 us.

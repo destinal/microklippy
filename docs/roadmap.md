@@ -30,12 +30,20 @@ on the same simulated board:
 - the step solver alone stays under 1 us of Klipper's own C on the same moves
   (at the 99.9th percentile; single steps where a stepper is nearly still
   can differ by a few microseconds, which the point above then allows);
+- a step whose time moves far more than its neighbours' for a
+  nanosecond-scale change in the input timing is listed, not failed (added
+  2026-12-11). The test: replay the print's move queues through Klipper's C
+  (`tools/klipper-check --replay`) a second time with each shaper frequency
+  scaled by 1.00002, which moves the shaper's pulses by up to about 150 ns.
+  Without shaping, start the moves from that step's move on 100 ns later
+  instead (`KC_NUDGE`). A step is listed when its time moves by more than
+  20 us and by more than ten times as much as each of its two neighbours'.
+  On microklippy's own queue, Klipper's C must still place a listed step
+  within a few microseconds of microklippy's, as the point above requires;
 - the cost per step says which processors can do it.
 
-The results are in the README. All prints pass but for one step of a
-CoreXY belt that the gate's wording does not yet cover. The step is
-hypersensitive: the solver agrees on it, and the hosts' move times differ by
-a fraction of a microsecond there. The owner has yet to decide on it.
+Listed so far: one step of the CoreXY print with mzv shaping, B belt step
+72562 (see the README). The gate passes; the results are in the README.
 
 ## 3. Printer features
 
