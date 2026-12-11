@@ -165,28 +165,6 @@ fn axis_across(tq: &TrapQ, i: usize, t: f32, a: usize, base: &[Pos; 3]) -> f32 {
 // interval is integrated here from its own start (u = t - start): the same
 // integrals, arranged for float32.
 
-/// Klipper's own arrangement (kin_extruder.c), for comparing the cost (feature pa-absolute-form).
-#[cfg(feature = "pa-absolute-form")]
-fn pa_move_integrate(m: &Segment, pa: f32, base: f32, start: f32, end: f32, time_offset: f32) -> f32 {
-    let start = start.max(0.0);
-    let end = end.min(m.move_t_s);
-    let pa = if m.axes_r[1] != 0.0 { pa } else { 0.0 };
-    let base = base + pa * m.start_v;
-    let start_v = m.start_v + pa * 2.0 * m.half_accel;
-    let ha = m.half_accel;
-    let integrate = |b: f32, v: f32, a: f32, s: f32, e: f32| {
-        let (half_v, sixth_a) = (0.5 * v, (1.0 / 3.0) * a);
-        e * (b + e * (half_v + e * sixth_a)) - s * (b + s * (half_v + s * sixth_a))
-    };
-    let integrate_time = |b: f32, v: f32, a: f32, s: f32, e: f32| {
-        let (half_b, third_v, eighth_a) = (0.5 * b, (1.0 / 3.0) * v, 0.25 * a);
-        e * e * (half_b + e * (third_v + e * eighth_a)) - s * s * (half_b + s * (third_v + s * eighth_a))
-    };
-    let iext = integrate(base, start_v, ha, start, end);
-    let wgt_ext = integrate_time(base, start_v, ha, start, end);
-    wgt_ext - time_offset * iext
-}
-
 /// The integral over `l` s of move m from `s0` s into it (m starts `base` mm from the reference)
 /// of (t - time_offset) * pa_position(t), where `c` = s0 - time_offset (pa_move_integrate()'s
 /// wgt_ext - time_offset * iext). Lengths and offsets come in relative, never as differences of
