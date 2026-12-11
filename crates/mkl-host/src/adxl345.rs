@@ -740,6 +740,11 @@ fn round6(x: f64) -> f64 {
 
 /// APIDumpHelper._update(): every 0.1 s while measuring.
 fn adxl345_update_timer(p: &mut Printer, c: usize, t: u64) -> u64 {
+    // every client was let go (accel_release): the measurements end, as APIDumpHelper
+    // stops once its last client has closed
+    if p.accel.chips[c].clients.is_empty() {
+        return p.dump_stop(c);
+    }
     let samples = match p.adxl_api_update(c) {
         Ok(s) => s,
         Err(e) => {

@@ -1048,6 +1048,10 @@ impl Printer {
             }
             ("homing_override", false) => self.load_homing_override(name)?,
             ("prtouch_v2", false) if self.profile.creality => self.load_prtouch(name)?,
+            // [prtouch default]: the saved version prtouch's check_bed_mesh compares (get_prefix_sections)
+            ("prtouch", true) if self.profile.creality && self.cfg.has_section("prtouch_v2") => {
+                let _ = self.cfg.get(name, "version");
+            }
             ("bed_mesh", false) => self.load_bed_mesh(name)?,
             // [bed_mesh NAME]: stored profiles, read by [bed_mesh]'s ProfileManager
             ("bed_mesh", true) if self.cfg.has_section("bed_mesh") => {}
