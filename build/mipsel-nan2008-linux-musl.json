@@ -1,0 +1,41 @@
+{
+  "arch": "mips",
+  "cpu": "mips32r2",
+  "crt-static-respected": true,
+  "data-layout": "e-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64",
+  "default-uwtable": true,
+  "dynamic-linking": true,
+  "env": "musl",
+  "features": "+mips32r2,+fpxx,+nooddspreg,+nan2008",
+  "has-rpath": true,
+  "has-thread-local": true,
+  "linker-flavor": "gnu-cc",
+  "llvm-abiname": "o32",
+  "llvm-args": [
+    "-mno-check-zero-division"
+  ],
+  "llvm-target": "mipsel-unknown-linux-musl",
+  "max-atomic-width": 32,
+  "metadata": {
+    "description": "MIPS32r2 little endian, hard float FP-XX, NaN-2008, static musl (Ingenic X2000E)",
+    "host_tools": false,
+    "std": true,
+    "tier": 3
+  },
+  "os": "linux",
+  "position-independent-executables": true,
+  "relro-level": "full",
+  "static-position-independent-executables": true,
+  "supported-split-debuginfo": [
+    "packed",
+    "unpacked",
+    "off"
+  ],
+  "target-family": [
+    "unix"
+  ],
+  "target-mcount": "_mcount",
+  "target-pointer-width": 32,
+  "crt-static-default": true,
+  "linker": "zig-cc-mipsel"
+}

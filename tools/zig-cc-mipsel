@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+# Linker and C compiler for the target mipsel-nan2008-linux-musl: zig's clang with musl.
+# rustc writes its small linker-symbols object with legacy-NaN flags whatever the target
+# features say; lld then refuses to mix it with NaN-2008 code. That object has no code,
+# so the NaN-2008 flag is set in it here before linking.
+import os, struct, subprocess, sys
+
+EF_MIPS_NAN2008 = 0x400
+for a in sys.argv[1:]:
+    if a.endswith('.o') and os.path.isfile(a):
+        with open(a, 'r+b') as f:
+            h = f.read(52)
+            if len(h) == 52 and h[:4] == b'\x7fELF' and h[4] == 1 and h[5] == 1:
+                machine, = struct.unpack_from('<H', h, 18)
+                flags, = struct.unpack_from('<I', h, 36)
+                if machine == 8 and not flags & EF_MIPS_NAN2008:
+                    f.seek(36)
+                    f.write(struct.pack('<I', flags | EF_MIPS_NAN2008))
+args = [a for a in sys.argv[1:] if a != '-Wl,-O1']
+sys.exit(subprocess.call(['zig', 'cc', '-target', 'mipsel-linux-musleabihf',
+                          '-mcpu=mips32r2+nan2008+fpxx'] + args))

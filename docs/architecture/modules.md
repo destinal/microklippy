@@ -285,6 +285,24 @@ lacks it.
   Klippy, so the file a vendor self-check saves looks the same), the G-code
   parser, webhooks transport, the reactor.
 
+### 1.11 The pilot's shape (owner, 2026-12-11)
+
+The K1C pilot does not build the async executor and the `Object` trait yet.
+Its planning core keeps Klippy's own model: one thread, a re-entrant event
+pump, and plain functions on the printer state (`fn(&mut Printer, ...)`).
+A handler that waits (M109, M400, a query to a board) calls `pause()`, which
+keeps handling board messages, API requests and timers, as Klippy's reactor
+runs other greenlets while one pauses. Rust's borrow rules then forbid
+holding a reference into the printer's state across the wait, which is
+Klippy's rule that state may change whenever a greenlet pauses. G-code
+scripts from the API and from timers wait in a queue for the G-code mutex.
+
+Why: it is the shortest way to a stock printer that behaves as Klippy does,
+and every vendor module ported now is written in the same style as the
+Python it comes from. The async executor and the `Object` trait come with
+the ESP32-P4 port, where the planning core becomes a task; the modules then
+move to them.
+
 ## 2. Crates
 
 | crate | what | no_std |
@@ -315,7 +333,12 @@ Rules:
   Creator 5) are 32-bit little-endian MIPS, which Rust supports only as a
   tier 3 target (`mipsel-unknown-linux-gnu`/`-musl`): built with a pinned
   nightly and `-Z build-std`, statically linked, so it does not depend on the
-  vendor's C library.
+  vendor's C library. In practice the target is musl, not glibc, with hard
+  float (FP-XX) and the NaN-2008 encoding: the K1's kernel refuses
+  legacy-NaN programs, Ingenic's system is built for NaN-2008, and there is
+  no static NaN-2008 glibc for mipsel to link against. zig supplies musl and
+  the linker; the target is a target description file
+  (`build/mipsel-nan2008-linux-musl.json`), see `tools/build-mips.sh`.
 - A module that needs heavy maths off the planning core (resonance analysis,
   long least-squares fits) gets a `Worker` handle: a thread on Linux, a
   low-priority task on the P4 (where it may simply be left out of the build).
