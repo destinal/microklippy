@@ -125,6 +125,9 @@ def steps(events):
             pos[o] = pos.get(o, 0) + (p['count'] if dd else -p['count'])
             last[o] = c
     steps.homed = homed
+    if not oids:
+        # a capture started after the configuration: the steppers that stepped
+        oids = sorted(out)
     return out, oids
 
 
