@@ -207,6 +207,9 @@ impl Printer {
                 v.push("get_mesh".to_string());
                 v.push("update_mesh".to_string());
             }
+            if !self.accel.chips.is_empty() {
+                v.push("getAdxl345Status".to_string());
+            }
         }
         v
     }
@@ -231,6 +234,8 @@ impl Printer {
                 dict(vec![])
             }
             "get_cx_fan_status" if self.cr.fan_feedback.is_some() => self.fan_feedback_status(),
+            // adxl345.py's (Creality's): does the accelerometer give samples?
+            "getAdxl345Status" if !self.accel.chips.is_empty() => self.adxl345_status_endpoint(),
             // bed_mesh's endpoints (1.3.3.46)
             "get_mesh" if self.bed_mesh.is_some() => self.bed_mesh_get_mesh(),
             "update_mesh" if self.bed_mesh.is_some() => self.bed_mesh_update_mesh(params)?,

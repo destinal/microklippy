@@ -59,6 +59,8 @@ pub enum Cb {
     Adc(usize),
     Endstop(usize),
     Trsync(usize),
+    /// An SPI device's bus set-up (bus.MCU_SPI.build_config()).
+    Spi(usize),
     /// A filament sensor's buttons (MCU_buttons).
     Buttons(usize),
     /// A TMC UART line (config_tmcuart).
@@ -380,6 +382,8 @@ pub struct Printer {
     pub cfg_pending: Vec<(String, Vec<(String, String)>)>,
     /// configfile's status_remove_sections
     pub cfg_remove_sections: Vec<String>,
+    /// [adxl345] chips, their SPI devices and clients; [resonance_tester]
+    pub accel: crate::adxl345::Accel,
 }
 
 impl Printer {
@@ -472,6 +476,7 @@ impl Printer {
             manual_probe: None,
             cfg_pending: Vec::new(),
             cfg_remove_sections: Vec::new(),
+            accel: Default::default(),
         }
     }
 
@@ -546,6 +551,11 @@ impl Printer {
                 }
                 "fan_status" => {
                     self.handle_fan_status(*board, msg);
+                    None
+                }
+                "adxl345_data" => {
+                    let (b, mm) = (*board, msg.clone());
+                    self.adxl345_data(b, &mm);
                     None
                 }
                 "stats" => None,
@@ -985,6 +995,7 @@ impl Printer {
         self.load_tuning_tower()?;
         self.register_configfile_commands()?;
         self.register_heater_commands()?;
+        self.register_pid_calibrate()?;
         self.macros_connect()?;
         // configfile.check_unused_options(): listed (Klippy refuses them; the pilot skips modules)
         let unused = self.cfg.unused();
@@ -1043,7 +1054,12 @@ impl Printer {
             ("idle_timeout", false) => self.load_idle_timeout(name)?,
             ("gcode_macro", true) => self.load_gcode_macro(name)?,
             ("delayed_gcode", true) => self.load_delayed_gcode(name)?,
-            ("input_shaper", false) => self.setup_input_shaper()?,
+            ("input_shaper", false) => {
+                self.setup_input_shaper()?;
+                self.register_input_shaper_extras()?;
+            }
+            ("adxl345", _) => self.load_adxl345(name)?,
+            ("resonance_tester", false) => self.load_resonance_tester(name)?,
             ("gcode_arcs", false) => self.arc_resolution = Some(self.cfg.get_f64("gcode_arcs", "resolution", Some(1.))?),
             ("display_status", false) => self.load_display_status()?,
             ("virtual_sdcard", false) => self.load_virtual_sdcard(name)?,
@@ -1722,6 +1738,7 @@ impl Printer {
                         "trsync_start oid={oid} report_clock=0 report_ticks=0 expire_reason=0"
                     ));
                 }
+                Cb::Spi(i) => self.spi_build_config(i),
             }
         }
         let count = self.mcus[mcu].oid_count;

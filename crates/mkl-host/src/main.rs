@@ -8,6 +8,7 @@
 // software: you can redistribute it and/or modify it under the terms of the
 // GNU General Public License version 3.
 
+mod adxl345;
 mod api;
 mod bed_mesh;
 mod clock;
@@ -28,9 +29,12 @@ mod msgs;
 mod objects;
 mod port;
 mod printer;
+mod shaper_calibrate;
+mod pid_calibrate;
 mod probe;
 mod prtouch;
 mod prtouch_cal;
+mod resonance;
 mod status;
 mod tmc;
 mod tmc_regs;

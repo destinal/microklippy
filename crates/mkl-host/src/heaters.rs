@@ -50,6 +50,8 @@ pub enum Control {
         prev_temp_deriv: f64,
         prev_temp_integ: f64,
     },
+    /// PID_CALIBRATE's ControlAutoTune, in place of the heater's own control while it runs
+    AutoTune(Box<crate::pid_calibrate::AutoTune>),
 }
 
 /// verify_heater's state.
@@ -167,6 +169,7 @@ impl HeaterCtl {
                 let (d, sl) = if self.creality { (CX_PID_SETTLE_DELTA, CX_PID_SETTLE_SLOPE) } else { (PID_SETTLE_DELTA, PID_SETTLE_SLOPE) };
                 (target - self.smoothed_temp).abs() > d || prev_temp_deriv.abs() > sl
             }
+            Control::AutoTune(a) => a.check_busy(),
         }
     }
 }
@@ -184,6 +187,7 @@ impl Printer {
         let time_diff = rt - self.heaters[h].ctl.last_temp_time;
         self.heaters[h].ctl.last_temp_time = rt;
         let max_power = self.heaters[h].ctl.max_power;
+        let mut retarget = None;
         let value = match &mut self.heaters[h].ctl.control {
             Control::BangBang { max_delta, heating } => {
                 if *heating && temp >= target + *max_delta {
@@ -306,7 +310,17 @@ impl Printer {
                 }
                 bounded
             }
+            Control::AutoTune(a) => {
+                let (v, new_target) = a.temperature_update(rt, temp, target);
+                retarget = new_target;
+                v
+            }
         };
+        if let Some(t) = retarget {
+            // Heater.alter_target(): within the heater's limits
+            let (lo, hi) = (self.heaters[h].min_temp, self.heaters[h].max_temp);
+            self.heaters[h].target = if t != 0. { t.min(hi).max(lo) } else { t };
+        }
         self.heater_set_pwm(h, rt, value);
         let c = &mut self.heaters[h].ctl;
         let adj = (time_diff / c.smooth_time).min(1.);

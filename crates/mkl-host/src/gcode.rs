@@ -1248,7 +1248,7 @@ fn cmd_set_pressure_advance(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     Ok(())
 }
 
-fn cmd_set_input_shaper(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+pub(crate) fn cmd_set_input_shaper(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let Some(mut sh) = p.shapers.clone() else { return Ok(()) };
     if !g.params.is_empty() {
         for (i, a) in ["X", "Y"].iter().enumerate() {
