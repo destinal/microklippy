@@ -345,6 +345,16 @@ impl Stepper {
         }
     }
 
+    /// A new map from print time to the board's clock (a secondary board's clock is re-fitted to
+    /// the main board's once a second, as Klipper's SecondarySync.calibrate_clock() does).
+    pub fn set_clock_map(&mut self, map: ClockMap) {
+        if map != self.clock_map {
+            self.clock_map = map;
+            self.rate = map.rate_q64();
+            self.clock_ref = (u64::MAX, 0, 0);
+        }
+    }
+
     /// The reference for clocks from print time `t` on (refreshed if `t` is a second or more past it).
     fn clock_ref_for(&mut self, t: u64) -> (u64, u64, u64) {
         let (rt, _, _) = self.clock_ref;

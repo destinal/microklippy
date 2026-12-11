@@ -16,3 +16,5 @@ mkl-link = { path = "../mkl-link" }
 mkl-motion = { path = "../mkl-motion" }
 mkl-config = { path = "../mkl-config" }
 libc = "0.2"
+mkl-jinja = { path = "../mkl-jinja" }
+serde_json = { workspace = true, features = ["std"] }

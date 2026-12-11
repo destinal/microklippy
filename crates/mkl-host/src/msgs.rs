@@ -52,6 +52,8 @@ pub struct FanSetup {
     pub off_below: f32,
     pub kick_start: u64,
     pub last_clock: u64,
+    /// More pins switched together with the first (multi_pin): (oid, queue, last clock), same board.
+    pub more: Vec<(u8, Queue, u64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +118,12 @@ pub enum ToMotion {
     /// A fan's speed (0..1) at the current print time.
     FanSpeed {
         fan: usize,
+        value: f32,
+    },
+    /// A fan's speed (0..1) at a given print time (heater_fan, temperature_fan, output_pin).
+    FanSpeedAt {
+        fan: usize,
+        print_time: u64,
         value: f32,
     },
     /// The board's move queue size less the slots other objects reserve.
@@ -227,12 +235,16 @@ pub enum FromMotion {
         state: MotionState,
     },
     Error(String),
+    /// From the API server (it shares the planning core's inbox).
+    Api(ApiEvent),
+    /// A G-code line from standard input (the desktop's --stdin).
+    Stdin(String),
     /// Something to tell the user that does not stop the printer.
     Warning(String),
 }
 
 /// What the motion core shares for reading without a round trip.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Shared {
     /// The main board's clock estimate is valid.
     pub synced: bool,
@@ -240,4 +252,32 @@ pub struct Shared {
     pub mcu_freq: u64,
     pub print_time: u64,
     pub last_flush_time: u64,
+    /// Each board's print time to clock map (a secondary board's re-fitted once a second).
+    pub maps: [mkl_time::ClockMap; MAX_BOARDS],
+    /// Each board's clock estimate against host time.
+    pub ests: [Option<mkl_time::ClockEstimate>; MAX_BOARDS],
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Shared {
+            synced: false,
+            est: None,
+            mcu_freq: 0,
+            print_time: 0,
+            last_flush_time: 0,
+            maps: [mkl_time::ClockMap::nominal(1); MAX_BOARDS],
+            ests: [None; MAX_BOARDS],
+        }
+    }
+}
+
+pub const MAX_BOARDS: usize = 8;
+
+/// From the API server's threads to the planning core.
+pub enum ApiEvent {
+    Connected { client: u64, out: std::sync::mpsc::Sender<Vec<u8>> },
+    Request { client: u64, req: serde_json::Value },
+    Bad { client: u64, why: String },
+    Disconnected { client: u64 },
 }

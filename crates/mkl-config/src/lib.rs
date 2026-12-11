@@ -22,19 +22,35 @@ pub struct Section {
     pub options: Vec<(String, String)>,
 }
 
+/// An option's value as the part that read it parsed it (configfile's status "settings").
+#[derive(Debug, Clone, PartialEq)]
+pub enum Typed {
+    Str(String),
+    Float(f64),
+    Int(i64),
+    Bool(bool),
+}
+
 /// A parsed printer.cfg (with its includes and the SAVE_CONFIG block merged).
 #[derive(Debug, Default)]
 pub struct Config {
     pub sections: Vec<Section>,
     /// Options read so far, to report ones nobody used.
     used: RefCell<Vec<(String, String)>>,
+    /// What each read returned, defaults included (configfile's access tracking).
+    access: RefCell<Vec<((String, String), Typed)>>,
 }
 
 fn strip_comment(line: &str) -> &str {
-    // configparser's inline comments: '#' or ';' after whitespace, or at the line's start
+    // configfile._parse_config(): everything from the first '#' goes, wherever it is; then
+    // configparser's inline comments: ';' after whitespace, or at the line's start
+    let line = match line.find('#') {
+        Some(p) => &line[..p],
+        None => line,
+    };
     let b = line.as_bytes();
     for i in 0..b.len() {
-        if (b[i] == b'#' || b[i] == b';') && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'\t') {
+        if b[i] == b';' && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'\t') {
             return &line[..i];
         }
     }
@@ -93,13 +109,15 @@ impl Config {
         }
         let mut section: Option<String> = None;
         let mut last_key: Option<String> = None;
+        // blank lines inside a multi-line value belong to it if the value goes on after them
+        // (configparser's empty_lines_in_values; trailing ones are dropped)
+        let mut blanks = 0usize;
         for raw in text.lines() {
             let continued = raw.starts_with(' ') || raw.starts_with('\t');
             let line = strip_comment(raw);
             if line.trim().is_empty() {
-                // a blank or comment line: a multi-line value goes on past comments only
-                if raw.trim().is_empty() {
-                    last_key = None;
+                if raw.trim().is_empty() && last_key.is_some() {
+                    blanks += 1;
                 }
                 continue;
             }
@@ -108,12 +126,17 @@ impl Config {
                     let (sec, key) = (sec.clone(), key.clone());
                     let s = self.section_mut(&sec);
                     if let Some(o) = s.options.iter_mut().rev().find(|o| o.0 == key) {
+                        for _ in 0..blanks {
+                            o.1.push('\n');
+                        }
                         o.1.push('\n');
                         o.1.push_str(line.trim());
                     }
+                    blanks = 0;
                     continue;
                 }
             }
+            blanks = 0;
             let t = line.trim();
             if t.starts_with('[') {
                 let name = t.trim_start_matches('[').trim_end_matches(']').trim().to_owned();
@@ -159,7 +182,24 @@ impl Config {
         let s = self.sections.iter().find(|s| s.name == section)?;
         let v = s.options.iter().find(|o| o.0 == key).map(|o| o.1.as_str())?;
         self.used.borrow_mut().push((section.to_owned(), key.to_owned()));
+        self.record(section, key, Typed::Str(v.to_owned()));
         Some(v)
+    }
+
+    /// Notes what a read returned (the last read of an option wins).
+    pub fn record(&self, section: &str, key: &str, v: Typed) {
+        let mut a = self.access.borrow_mut();
+        let k = (section.to_lowercase(), key.to_lowercase());
+        if let Some(slot) = a.iter_mut().find(|(x, _)| *x == k) {
+            slot.1 = v;
+        } else {
+            a.push((k, v));
+        }
+    }
+
+    /// The values read, by section in reading order.
+    pub fn accessed(&self) -> Vec<((String, String), Typed)> {
+        self.access.borrow().clone()
     }
 
     pub fn get_str(&self, section: &str, key: &str) -> Result<String, String> {
@@ -169,13 +209,17 @@ impl Config {
     }
 
     pub fn get_f64(&self, section: &str, key: &str, default: Option<f64>) -> Result<f64, String> {
-        match self.get(section, key) {
+        let v = match self.get(section, key) {
             Some(v) => v
                 .trim()
                 .parse::<f64>()
-                .map_err(|_| format!("Unable to parse option '{key}' in section '{section}'")),
-            None => default.ok_or_else(|| format!("Option '{key}' in section '{section}' must be specified")),
+                .map_err(|_| format!("Unable to parse option '{key}' in section '{section}'"))?,
+            None => default.ok_or_else(|| format!("Option '{key}' in section '{section}' must be specified"))?,
+        };
+        if self.has_section(section) {
+            self.record(section, key, Typed::Float(v));
         }
+        Ok(v)
     }
 
     pub fn get_opt_f64(&self, section: &str, key: &str) -> Result<Option<f64>, String> {
@@ -190,24 +234,32 @@ impl Config {
     }
 
     pub fn get_i64(&self, section: &str, key: &str, default: Option<i64>) -> Result<i64, String> {
-        match self.get(section, key) {
+        let v = match self.get(section, key) {
             Some(v) => v
                 .trim()
                 .parse::<i64>()
-                .map_err(|_| format!("Unable to parse option '{key}' in section '{section}'")),
-            None => default.ok_or_else(|| format!("Option '{key}' in section '{section}' must be specified")),
+                .map_err(|_| format!("Unable to parse option '{key}' in section '{section}'"))?,
+            None => default.ok_or_else(|| format!("Option '{key}' in section '{section}' must be specified"))?,
+        };
+        if self.has_section(section) {
+            self.record(section, key, Typed::Int(v));
         }
+        Ok(v)
     }
 
     pub fn get_bool(&self, section: &str, key: &str, default: Option<bool>) -> Result<Option<bool>, String> {
-        match self.get(section, key) {
+        let v = match self.get(section, key) {
             Some(v) => match v.trim().to_lowercase().as_str() {
-                "1" | "yes" | "true" | "on" => Ok(Some(true)),
-                "0" | "no" | "false" | "off" => Ok(Some(false)),
-                _ => Err(format!("Unable to parse option '{key}' in section '{section}'")),
+                "1" | "yes" | "true" | "on" => Some(true),
+                "0" | "no" | "false" | "off" => Some(false),
+                _ => return Err(format!("Unable to parse option '{key}' in section '{section}'")),
             },
-            None => Ok(default),
+            None => default,
+        };
+        if let (Some(b), true) = (v, self.has_section(section)) {
+            self.record(section, key, Typed::Bool(b));
         }
+        Ok(v)
     }
 
     /// Options that no part read (Klipper refuses them; microklippy lists them).

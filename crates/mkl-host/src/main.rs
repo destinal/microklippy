@@ -1,6 +1,6 @@
-// microklippy: a Klipper host without Python. Phase 1, the desktop
-// prototype: reads printer.cfg, connects to and configures the board, keeps
-// its clock, and homes.
+// microklippy: a Klipper host without Python. Takes klippy.py's command line
+// (printer.cfg, -l LOG, -a SOCKET), so that a vendor's start script can run
+// it in Klippy's place, and keeps the desktop options of the bench.
 //
 // Copyright (C) 2026 the microklippy authors. Large parts follow Klipper
 // (https://www.klipper3d.org, Copyright (C) 2016-2024 Kevin O'Connor
@@ -8,18 +8,29 @@
 // software: you can redistribute it and/or modify it under the terms of the
 // GNU General Public License version 3.
 
+mod api;
 mod clock;
+mod creality;
 mod gcode;
+mod gcode_move;
 mod heaters;
+mod klippy;
+mod log;
+mod macros;
 mod motion;
 mod msgs;
+mod objects;
 mod port;
 mod printer;
+mod status;
 mod toolhead;
 mod wirelog;
 
 use clock::now;
+use creality::Profile;
+use klippy::{ExitReason, StartArgs, State};
 use mkl_config::Config;
+use mkl_time::{ms, HOST_HZ};
 use motion::{MotionCore, MotionIn};
 use msgs::*;
 use printer::Printer;
@@ -28,215 +39,376 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
 const USAGE: &str = "usage: microklippy PRINTER.CFG [options]
+  -l FILE, --logfile FILE   the log (klippy.py's -l)
+  -a PATH, --api-server PATH  the API socket (klippy.py's -a)
+  --profile ID         the vendor profile (otherwise chosen from the firmware)
+  --allow-unported     skip sections whose module is not ported yet (the pilot's development mode)
   --serial NAME=PORT   the board NAME's line instead of printer.cfg's serial:
                        unix:PATH (a Unix socket), tcp:HOST:PORT, or a device
   --log FILE           every message on the lines, decoded, to FILE
   -c COMMAND           a G-code command to run once ready (may be repeated)
   --file FILE          then print FILE (G-code), as virtual_sdcard does: line by line, stopping at an error
   --stdin              then read G-code lines from standard input
-  --exit               leave once the commands have run (the default without --stdin)
+  --exit               leave once the commands have run (the default without -a or --stdin)
+  -v, -I FILE, -o FILE, -d FILE   accepted for klippy.py's command line, ignored
 ";
 
-fn main() {
-    clock::init();
+struct Args {
+    config: String,
+    logfile: Option<String>,
+    apiserver: Option<String>,
+    profile: Option<String>,
+    allow_unported: bool,
+    serial: Vec<(String, String)>,
+    wirelog: Option<String>,
+    commands: Vec<String>,
+    file: Option<String>,
+    use_stdin: bool,
+}
+
+fn parse_args() -> Args {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut cfg_path = None;
-    let mut serial = Vec::new();
-    let mut log_path = None;
-    let mut commands = Vec::new();
-    let mut use_stdin = false;
-    let mut file = None;
+    let mut a = Args {
+        config: String::new(),
+        logfile: None,
+        apiserver: None,
+        profile: None,
+        allow_unported: false,
+        serial: Vec::new(),
+        wirelog: None,
+        commands: Vec::new(),
+        file: None,
+        use_stdin: false,
+    };
     let mut i = 0;
+    let need = |i: usize| -> String {
+        match args.get(i) {
+            Some(v) => v.clone(),
+            None => {
+                eprint!("{USAGE}");
+                std::process::exit(2);
+            }
+        }
+    };
     while i < args.len() {
         match args[i].as_str() {
+            "-l" | "--logfile" => {
+                i += 1;
+                a.logfile = Some(need(i));
+            }
+            "-a" | "--api-server" => {
+                i += 1;
+                a.apiserver = Some(need(i));
+            }
+            "--profile" => {
+                i += 1;
+                a.profile = Some(need(i));
+            }
+            "--allow-unported" => a.allow_unported = true,
             "--serial" => {
                 i += 1;
-                let Some((n, p)) = args.get(i).and_then(|a| a.split_once('=')) else {
+                let v = need(i);
+                let Some((n, p)) = v.split_once('=') else {
                     eprint!("{USAGE}");
                     std::process::exit(2);
                 };
-                serial.push((n.to_string(), p.to_string()));
+                a.serial.push((n.to_string(), p.to_string()));
             }
             "--log" => {
                 i += 1;
-                log_path = args.get(i).cloned();
+                a.wirelog = Some(need(i));
             }
             "-c" => {
                 i += 1;
-                if let Some(c) = args.get(i) {
-                    commands.push(c.clone());
-                }
+                a.commands.push(need(i));
             }
-            "--stdin" => use_stdin = true,
+            "--stdin" => a.use_stdin = true,
             "--file" => {
                 i += 1;
-                file = args.get(i).cloned();
+                a.file = Some(need(i));
             }
-            "--exit" => {}
+            "--exit" | "-v" => {}
+            "-I" | "-o" | "-d" => i += 1,
             "-h" | "--help" => {
                 print!("{USAGE}");
-                return;
+                std::process::exit(0);
             }
-            a if cfg_path.is_none() && !a.starts_with('-') => cfg_path = Some(a.to_string()),
-            a => {
-                eprintln!("unknown option {a}\n{USAGE}");
+            s if a.config.is_empty() && !s.starts_with('-') => a.config = s.to_string(),
+            s if s.ends_with("klippy.py") => {}
+            s => {
+                eprintln!("unknown option {s}\n{USAGE}");
                 std::process::exit(2);
             }
         }
         i += 1;
     }
-    let Some(cfg_path) = cfg_path else {
+    if a.config.is_empty() {
         eprint!("{USAGE}");
         std::process::exit(2);
-    };
-    if let Err(e) = run(&cfg_path, &serial, log_path.as_deref(), &commands, file.as_deref(), use_stdin) {
-        eprintln!("microklippy: {e}");
-        std::process::exit(1);
+    }
+    a
+}
+
+fn main() {
+    clock::init();
+    let args = parse_args();
+    log::init(args.logfile.as_deref());
+    klog!("Starting microklippy {} (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
+    let mut start_reason = "startup".to_string();
+    loop {
+        let r = run_once(&args, &start_reason);
+        klog!("Restarting printer: {r:?}");
+        match r {
+            ExitReason::Exit => break,
+            ExitReason::ErrorExit => std::process::exit(1),
+            ExitReason::Restart => start_reason = "restart".into(),
+            ExitReason::FirmwareRestart => start_reason = "firmware_restart".into(),
+        }
     }
 }
 
-fn read_config(path: &str) -> Result<Config, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let dir = std::path::Path::new(path)
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
-    Config::parse(&text, &mut |inc| {
+fn read_config(path: &str) -> Result<(Config, String), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Unable to open config file {path}: {e}"))?;
+    let dir = std::path::Path::new(path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let cfg = Config::parse(&text, &mut |inc| {
         let p = dir.join(inc);
-        std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))
-    })
+        std::fs::read_to_string(&p).map_err(|e| format!("Include file '{}' does not exist ({e})", p.display()))
+    })?;
+    Ok((cfg, text))
 }
 
-fn run(
-    cfg_path: &str,
-    serial: &[(String, String)],
-    log_path: Option<&str>,
-    commands: &[String],
-    file: Option<&str>,
-    use_stdin: bool,
-) -> Result<(), String> {
-    let cfg = read_config(cfg_path)?;
+fn run_once(args: &Args, start_reason: &str) -> ExitReason {
     let (mtx, mrx) = channel::<MotionIn>();
     let (ptx, prx) = channel::<FromMotion>();
     let shared = Arc::new(Mutex::new(Shared::default()));
-    let mut printer = Printer::new(cfg, mtx.clone(), prx, shared.clone())?;
-    printer.build(serial)?;
-    // the boards' lines
-    let names: Vec<String> = printer.mcus.iter().map(|m| m.name.clone()).collect();
-    let log = match log_path {
-        Some(p) => Some(wirelog::WireLog::create(p, names.clone()).map_err(|e| format!("{p}: {e}"))?),
+    let api = match &args.apiserver {
+        Some(path) => match api::ApiServer::start(path, ptx.clone()) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                klog!("API server {path}: {e}");
+                return ExitReason::ErrorExit;
+            }
+        },
         None => None,
     };
-    let mut core = MotionCore::new(mrx, ptx, shared.clone(), log);
-    for m in &printer.mcus {
-        let opened = port::open(&m.serial, m.baud)?;
-        let id = core.add_board(&m.name, opened.writer);
-        port::spawn_reader(id, opened.reader, mtx.clone());
+    let (cfg, text, cfg_err) = match read_config(&args.config) {
+        Ok((c, t)) => (c, t, None),
+        Err(e) => (Config::default(), String::new(), Some(e)),
+    };
+    let profile = Profile::choose(args.profile.as_deref(), &text);
+    klog!("Profile: {} ({})", profile.id, profile.reason);
+    let mut p = Printer::new(cfg, mtx.clone(), prx, shared.clone(), profile);
+    p.kx.args = StartArgs {
+        config_file: args.config.clone(),
+        log_file: args.logfile.clone(),
+        apiserver: args.apiserver.clone(),
+        start_reason: start_reason.to_string(),
+        software_version: format!("microklippy-{} ({})", env!("CARGO_PKG_VERSION"), p.profile.id),
+        cpu_info: cpu_info(),
+    };
+    p.echo_output = args.apiserver.is_none();
+    p.allow_unported = args.allow_unported;
+    let m = p.msg_startup();
+    p.set_state(State::Startup, &m);
+    let desktop = !args.commands.is_empty() || args.file.is_some() || args.use_stdin;
+    if let Some(e) = cfg_err {
+        p.config_error_state(&e);
+        return finish(p, None, mtx, api, desktop);
     }
-    let motion = std::thread::Builder::new()
-        .name("motion".into())
-        .spawn(move || core.run())
-        .map_err(|e| e.to_string())?;
-    let started = now();
+    if let Err(e) = p.build(&args.serial) {
+        klog!("Config error: {e}");
+        p.config_error_state(&e);
+        return finish(p, None, mtx, api, desktop);
+    }
+    if !p.kx.skipped.is_empty() {
+        klog!("Sections not ported yet, skipped: {}", p.kx.skipped.join(", "));
+    }
+    // the boards' lines (serialhdl: retried until the connect timeout)
+    let mut opened = Vec::new();
+    for i in 0..p.mcus.len() {
+        let (serial, baud, name) = (p.mcus[i].serial.clone(), p.mcus[i].baud, p.mcus[i].name.clone());
+        let start = now();
+        loop {
+            match port::open(&serial, baud) {
+                Ok(o) => {
+                    opened.push(o);
+                    break;
+                }
+                Err(e) => {
+                    if now() - start > 50 * HOST_HZ || p.kx.exit.is_some() {
+                        let msg = format!("mcu '{name}': Unable to open serial port: {e}");
+                        p.mcu_connect_error_state(&msg);
+                        return finish(p, None, mtx, api, desktop);
+                    }
+                    klog!("mcu '{name}': unable to open {serial}: {e}; retrying");
+                    p.pause(HOST_HZ);
+                }
+            }
+        }
+    }
+    let names: Vec<String> = p.mcus.iter().map(|m| m.name.clone()).collect();
+    let wlog = match &args.wirelog {
+        Some(path) => match wirelog::WireLog::create(path, names.clone()) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                klog!("{path}: {e}");
+                None
+            }
+        },
+        None => None,
+    };
+    p.self_sender = Some(ptx.clone());
+    let mut core = MotionCore::new(mrx, ptx, shared.clone(), wlog);
+    for (i, o) in opened.into_iter().enumerate() {
+        let id = core.add_board(&names[i], o.writer);
+        port::spawn_reader(id, o.reader, mtx.clone());
+    }
+    let motion = std::thread::Builder::new().name("motion".into()).spawn(move || core.run()).ok();
+    // klippy:mcu_identify, klippy:connect, klippy:ready
     let r = (|| -> Result<(), String> {
-        for mcu in 0..printer.mcus.len() {
-            printer.identify(mcu)?;
-            printer.clock_sync(mcu)?;
+        for mcu in 0..p.mcus.len() {
+            p.identify(mcu)?;
+            p.clock_sync(mcu)?;
         }
-        for mcu in 0..printer.mcus.len() {
-            printer.connect(mcu)?;
+        p.mcu_sensors_identified()?;
+        for mcu in 0..p.mcus.len() {
+            p.connect(mcu)?;
         }
-        printer.setup_motion();
-        printer.query_stepper_positions()?;
-        eprintln!("ready ({:.2} s)", (now() - started) as f64 / 1e9);
-        let mut gm = gcode::GcodeMove::default();
-        let run_line = |p: &mut Printer, gm: &mut gcode::GcodeMove, line: &str| {
-            let t0 = now();
-            match p.run_gcode(gm, line) {
-                Ok(s) => {
-                    if !s.is_empty() {
-                        println!("{s}");
-                    }
-                    println!("ok {} ({:.2} s)", line.trim(), (now() - t0) as f64 / 1e9);
-                }
-                Err(e) => println!("!! {e}"),
-            }
-        };
-        for c in commands {
-            run_line(&mut printer, &mut gm, c);
-        }
-        if let Some(f) = file {
-            let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
-            let t0 = now();
-            let mut n = 0;
-            for (k, line) in text.lines().enumerate() {
-                match printer.run_gcode(&mut gm, line) {
-                    Ok(s) => {
-                        if !s.is_empty() {
-                            println!("{s}");
-                        }
-                    }
-                    Err(e) => {
-                        println!("!! {f}:{}: {e}", k + 1);
-                        break;
-                    }
-                }
-                n += 1;
-            }
-            printer.wait_moves();
-            println!(
-                "printed {f}: {n} lines in {:.1} s, print_stall={}",
-                (now() - t0) as f64 / 1e9,
-                printer.th.print_stall
-            );
-        }
-        if use_stdin {
-            let (ltx, lrx) = channel::<String>();
-            std::thread::spawn(move || {
-                for line in std::io::stdin().lock().lines() {
-                    let Ok(line) = line else { break };
-                    if ltx.send(line).is_err() {
-                        break;
-                    }
-                }
-            });
-            loop {
-                printer.idle_tasks();
-                match lrx.try_recv() {
-                    Ok(line) => run_line(&mut printer, &mut gm, &line),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => printer.pause(mkl_time::ms(20)),
-                    Err(_) => break,
-                }
-            }
-        }
-        printer.wait_moves();
+        p.setup_motion();
+        p.query_stepper_positions()?;
         Ok(())
     })();
-    print_cpu(now() - started);
+    if let Err(e) = r {
+        klog!("MCU error during connect: {e}");
+        if p.kx.exit.is_none() {
+            p.mcu_connect_error_state(&e);
+        }
+        return finish(p, motion, mtx, api, desktop);
+    }
+    p.ready();
+    // the desktop's commands
+    for c in &args.commands {
+        p.queue_script(c.clone(), None);
+    }
+    if let Some(f) = &args.file {
+        match std::fs::read_to_string(f) {
+            Ok(t) => p.queue_script(t, None),
+            Err(e) => klog!("{f}: {e}"),
+        }
+    }
+    if args.use_stdin {
+        let tx = p.stdin_sender();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if tx.send(FromMotion::Stdin(line)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    if desktop && args.apiserver.is_none() && !args.use_stdin {
+        while p.run_pending() {}
+        p.wait_moves();
+        p.request_exit(ExitReason::Exit);
+    }
+    finish(p, motion, mtx, api, desktop)
+}
+
+/// Serves until an exit is requested, then restarts the boards if asked and stops.
+fn finish(
+    mut p: Printer,
+    motion: Option<std::thread::JoinHandle<()>>,
+    mtx: std::sync::mpsc::Sender<MotionIn>,
+    api: Option<api::ApiServer>,
+    desktop: bool,
+) -> ExitReason {
+    let r = if p.kx.exit.is_some() {
+        p.kx.exit.unwrap()
+    } else if desktop && p.kx.args.apiserver.is_none() && !p.is_ready() {
+        ExitReason::ErrorExit
+    } else {
+        p.main_loop()
+    };
+    if r == ExitReason::FirmwareRestart && motion.is_some() {
+        p.firmware_restart_mcus();
+    }
+    let started = clock::now();
     let _ = mtx.send(MotionIn::Cmd(ToMotion::Quit));
-    let _ = motion.join();
+    if let Some(m) = motion {
+        let _ = m.join();
+    }
+    drop(api);
+    let _ = started;
+    let _ = ms(0);
     r
 }
 
-/// The processor time each thread used (Linux: /proc/self/task).
-fn print_cpu(wall: u64) {
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
-            return;
-        };
-        let mut parts = Vec::new();
-        for e in dir.flatten() {
-            let name = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
-            let name = name.trim();
-            // schedstat: nanoseconds on a processor
-            let Ok(ss) = std::fs::read_to_string(e.path().join("schedstat")) else {
-                continue;
-            };
-            let ns: f64 = ss.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0.);
-            let name = if name == "microklippy" { "planning" } else { name };
-            parts.push(format!("{name} {:.1} ms", ns / 1e6));
+fn cpu_info() -> String {
+    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let model = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("model name") || l.starts_with("cpu model"))
+                .and_then(|l| l.split_once(':').map(|(_, v)| v.trim().to_string()))
+        })
+        .unwrap_or_default();
+    format!("{n} core {model}")
+}
+
+impl Printer {
+    /// klippy:ready: the timers, the state, "Klipper state: Ready".
+    fn ready(&mut self) {
+        self.kx.is_printer_ready = true;
+        let t = now();
+        if !self.obj.heater_fans.is_empty() {
+            self.register_timer(Printer::heater_fans_timer, 0, t);
         }
-        eprintln!("cpu over {:.1} s: {}", wall as f64 / 1e9, parts.join(", "));
+        if self.obj.idle.is_some() {
+            self.obj.idle.as_mut().unwrap().state = "Idle".into();
+            self.register_timer(Printer::idle_timer, 0, t + ms(500));
+        }
+        if self.cr.fan_feedback.is_some() {
+            self.register_timer(Printer::fan_feedback_timer, 0, t + HOST_HZ);
+        }
+        self.register_timer(toolhead_timer, 0, t);
+        self.delayed_ready();
+        let m = self.msg_ready();
+        self.set_state(State::Ready, &m);
+        self.respond_info("Klipper state: Ready", false);
     }
+
+    /// klippy:firmware_restart: each board restarted through its reset command.
+    fn firmware_restart_mcus(&mut self) {
+        for m in 0..self.mcus.len() {
+            if self.mcus[m].freq <= 0. {
+                continue;
+            }
+            let d = self.mcus[m].dict.clone();
+            let name = self.mcus[m].name.clone();
+            if d.lookup_command("reset").is_ok() {
+                klog!("Attempting MCU '{name}' reset command");
+                let _ = self.send_text(m, "reset");
+            } else if d.lookup_command("config_reset").is_ok() {
+                klog!("Attempting MCU '{name}' config_reset command");
+                let _ = self.send_text(m, "emergency_stop");
+                self.pause(ms(15));
+                let _ = self.send_text(m, "config_reset");
+            } else {
+                klog!("Unable to issue reset command on MCU '{name}'");
+            }
+            self.pause(ms(15));
+        }
+    }
+
+    pub fn stdin_sender(&self) -> std::sync::mpsc::Sender<FromMotion> {
+        self.self_sender.clone().expect("sender")
+    }
+}
+
+/// The toolhead's flush and priming timers.
+fn toolhead_timer(p: &mut Printer, _arg: usize, t: u64) -> u64 {
+    p.idle_tasks();
+    t + ms(50)
 }

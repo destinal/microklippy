@@ -54,10 +54,12 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "mkl-config",
+ "mkl-jinja",
  "mkl-link",
  "mkl-motion",
  "mkl-proto",
  "mkl-time",
+ "serde_json",
 ]
 
 [[package]]

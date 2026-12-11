@@ -15,6 +15,9 @@ const AMBIENT_TEMP: f64 = 25.;
 const PID_PARAM_BASE: f64 = 255.;
 const PID_SETTLE_DELTA: f64 = 1.;
 const PID_SETTLE_SLOPE: f64 = 0.1;
+// Creality's heaters.py widens the settle limits
+const CX_PID_SETTLE_DELTA: f64 = 2.;
+const CX_PID_SETTLE_SLOPE: f64 = 0.5;
 /// adc_temperature's report time: the delay a heater's PWM is sent with
 const REPORT_TIME: f64 = 0.300;
 
@@ -22,6 +25,19 @@ pub enum Control {
     BangBang {
         max_delta: f64,
         heating: bool,
+    },
+    /// Creality's watermark control: for 20-120 C targets bands that follow the target, and a
+    /// power factor that backs off after overshoot (Creality's heaters.py ControlBangBang).
+    CxWatermark {
+        max_delta: f64,
+        heating: bool,
+        long_temp: bool,
+        old_temp: f64,
+        cnt_temp: i64,
+        prev_temp: f64,
+        temp_coff: f64,
+        diff_a: f64,
+        diff_b: f64,
     },
     Pid {
         kp: f64,
@@ -62,10 +78,11 @@ pub struct HeaterCtl {
     pub next_pwm_time: f64,
     pub last_pwm_value: f64,
     verify: Verify,
+    pub creality: bool,
 }
 
 impl HeaterCtl {
-    pub fn from_config(cfg: &mut Config, sec: &str, min_temp: f64, max_temp: f64) -> PResult<Self> {
+    pub fn from_config(cfg: &mut Config, sec: &str, min_temp: f64, max_temp: f64, creality: bool) -> PResult<Self> {
         // (a default is not checked against the limits, as Klipper's config does it)
         let given = cfg.get(sec, "min_extrude_temp").is_some();
         let min_extrude_temp = cfg.get_f64(sec, "min_extrude_temp", Some(170.))?;
@@ -75,6 +92,17 @@ impl HeaterCtl {
         let max_power = cfg.get_f64(sec, "max_power", Some(1.))?;
         let smooth_time = cfg.get_f64(sec, "smooth_time", Some(1.))?;
         let control = match cfg.get_str(sec, "control")?.as_str() {
+            "watermark" if creality => Control::CxWatermark {
+                max_delta: cfg.get_f64(sec, "max_delta", Some(2.0))?,
+                heating: false,
+                long_temp: false,
+                old_temp: 0.,
+                cnt_temp: 0,
+                prev_temp: AMBIENT_TEMP,
+                temp_coff: 1.,
+                diff_a: 0.,
+                diff_b: 0.,
+            },
             "watermark" => Control::BangBang {
                 max_delta: cfg.get_f64(sec, "max_delta", Some(2.0))?,
                 heating: false,
@@ -128,14 +156,16 @@ impl HeaterCtl {
             next_pwm_time: 0.,
             last_pwm_value: 0.,
             verify,
+            creality,
         })
     }
 
-    fn check_busy(&self, target: f64) -> bool {
+    pub fn check_busy(&self, target: f64) -> bool {
         match &self.control {
-            Control::BangBang { max_delta, .. } => self.smoothed_temp < target - max_delta,
+            Control::BangBang { max_delta, .. } | Control::CxWatermark { max_delta, .. } => self.smoothed_temp < target - max_delta,
             Control::Pid { prev_temp_deriv, .. } => {
-                (target - self.smoothed_temp).abs() > PID_SETTLE_DELTA || prev_temp_deriv.abs() > PID_SETTLE_SLOPE
+                let (d, sl) = if self.creality { (CX_PID_SETTLE_DELTA, CX_PID_SETTLE_SLOPE) } else { (PID_SETTLE_DELTA, PID_SETTLE_SLOPE) };
+                (target - self.smoothed_temp).abs() > d || prev_temp_deriv.abs() > sl
             }
         }
     }
@@ -164,6 +194,85 @@ impl Printer {
                 if *heating {
                     max_power
                 } else {
+                    0.
+                }
+            }
+            Control::CxWatermark {
+                max_delta,
+                heating,
+                long_temp,
+                old_temp,
+                cnt_temp,
+                prev_temp,
+                temp_coff,
+                diff_a,
+                diff_b,
+            } => {
+                if temp + 5.0 < target {
+                    *long_temp = true;
+                    *old_temp = 0.0;
+                    *cnt_temp = 0;
+                }
+                if (20. ..=120.).contains(&target) {
+                    if temp + 0.7 > target {
+                        *long_temp = false;
+                    }
+                    if *long_temp {
+                        if *old_temp <= 0.01 || *old_temp < temp {
+                            *old_temp = temp;
+                            *cnt_temp = 0;
+                            *diff_a = 16.1 + 1.029 * (target - 20.0);
+                            *diff_b = 16.3 + 1.032 * (target - 20.0);
+                        } else if *old_temp > temp {
+                            *cnt_temp += 1;
+                            if *cnt_temp > 10 {
+                                *long_temp = false;
+                            }
+                        }
+                    } else {
+                        *diff_a = 19.1 + 1.006 * (target - 20.0);
+                        *diff_b = 19.3 + 1.009 * (target - 20.0);
+                    }
+                    if *heating && temp >= *diff_b {
+                        *heating = false;
+                    } else if !*heating && temp <= *diff_a {
+                        *heating = true;
+                    }
+                } else if *heating && temp >= target {
+                    *heating = false;
+                } else if !*heating && temp <= target - *max_delta {
+                    *heating = true;
+                }
+                if *heating {
+                    if *prev_temp > 0.1 {
+                        let over = *prev_temp - target;
+                        if over > 3. {
+                            *temp_coff *= 0.3;
+                        } else if over > 2. {
+                            *temp_coff *= 0.5;
+                        } else if over > 1.5 {
+                            *temp_coff *= 0.65;
+                        } else if over > 1. {
+                            *temp_coff *= 0.8;
+                        } else if *prev_temp < target {
+                            *temp_coff *= 1.5;
+                        }
+                    }
+                    if temp + 1.5 < target {
+                        *temp_coff = 1.0;
+                    }
+                    *temp_coff = temp_coff.clamp(0.3, 1.0);
+                    *prev_temp = 0.;
+                    max_power * *temp_coff
+                } else {
+                    if target > 0.1 {
+                        if *prev_temp < temp {
+                            *prev_temp = temp;
+                        }
+                    } else {
+                        *prev_temp = 0.;
+                        *temp_coff = 1.0;
+                    }
                     0.
                 }
             }
@@ -279,7 +388,7 @@ impl Printer {
                 v.goal_systime = t + v.check_gain_time;
             } else if v.error >= v.max_error {
                 let name = self.heaters[h].name.clone();
-                self.heater_fault(&format!("Heater {name} not heating at expected rate"));
+                self.heater_fault(h, &format!("Heater {name} not heating at expected rate"));
                 return;
             }
         } else if temp >= v.goal_temp {
@@ -295,15 +404,39 @@ impl Printer {
         v.last_target = target;
     }
 
-    fn heater_fault(&mut self, msg: &str) {
-        eprintln!("microklippy: {msg} - shutting down");
-        self.shutdown = Some(msg.to_string());
+    /// verify_heater's fault: shutdown (Creality turns the heaters off first and reports a key).
+    fn heater_fault(&mut self, h: usize, msg: &str) {
+        crate::klog!("{msg}");
         let pt = self.est_print_time(now()) + ms(100);
-        for h in 0..self.heaters.len() {
-            self.heaters[h].target = 0.;
-            self.heaters[h].ctl.last_pwm_value = 0.;
-            self.pwm_set(self.heaters[h].pwm, pt, 0.);
+        for i in 0..self.heaters.len() {
+            self.heaters[i].target = 0.;
+            self.heaters[i].ctl.last_pwm_value = 0.;
+            self.pwm_set(self.heaters[i].pwm, pt, 0.);
         }
+        if self.profile.creality {
+            let name = self.heaters[h].name.clone();
+            let key = if name == "heater_bed" { "key565" } else { "key564" };
+            let m = format!(r#"{{"code":"{key}","msg":"Heater {name} not heating at expected rate"}}"#);
+            self.invoke_shutdown(&m);
+        } else {
+            let hint = "\nThis error is the result of the heater not reaching the target temperature\nin the expected time. See the verify_heater section of docs/Config_Reference.md\nfor the parameters that control this check.\n";
+            self.invoke_shutdown(&format!("{msg}{hint}"));
+        }
+    }
+
+    /// Heater.get_temp(): (smoothed temperature, target); 0 if no reading came for 5 s.
+    pub fn heater_get_temp(&self, h: usize) -> (f64, f64) {
+        let x = &self.heaters[h];
+        let pt = self.est_print_time(now()) as f64 / HOST_HZ as f64 - 5.;
+        if x.ctl.last_temp_time < pt {
+            (0., x.target)
+        } else {
+            (x.ctl.smoothed_temp, x.target)
+        }
+    }
+
+    pub fn heater_check_busy(&self, h: usize) -> bool {
+        self.heaters[h].ctl.check_busy(self.heaters[h].target)
     }
 
     pub fn heater_index(&self, name: &str) -> PResult<usize> {
@@ -317,9 +450,15 @@ impl Printer {
     pub fn set_temperature(&mut self, h: usize, temp: f64, wait: bool) -> PResult<()> {
         let (min, max) = (self.heaters[h].min_temp, self.heaters[h].max_temp);
         if temp != 0. && (temp < min || temp > max) {
-            return Err(format!("Requested temperature ({temp:.1}) out of range ({min:.1}:{max:.1})"));
+            let name = self.heaters[h].name.clone();
+            return Err(self.cx_raw(
+                format!(
+                    r#"{{"code":"key340", "msg":"Heaters {name} Requested temperature ({temp:.1}) out of range ({min:.1}:{max:.1})", "values":["{name}", {temp:.1}, {min:.1}, {max:.1}]}}"#
+                ),
+                format!("Requested temperature ({temp:.1}) out of range ({min:.1}:{max:.1})"),
+            ));
         }
-        // (register_lookahead_callback with nothing to do: the look-ahead's last move's time)
+        // register_lookahead_callback(lambda pt: None)
         if self.th.lookahead.queue.is_empty() {
             let _ = self.get_last_move_time();
         }
@@ -327,16 +466,39 @@ impl Printer {
         if !wait || temp == 0. {
             return Ok(());
         }
-        loop {
-            if let Some(s) = &self.shutdown {
-                return Err(format!("Printer is shut down: {s}"));
+        // _wait_for_temperature()
+        let bed = self.heaters[h].name.contains("heater_bed");
+        if self.profile.creality {
+            self.cr.can_break_flag = 1;
+            self.kx.break_heater = false;
+            if bed {
+                self.cr.bed_temperature_wait = true;
+            } else {
+                self.cr.extruder_temperature_wait = true;
             }
-            if !self.heaters[h].ctl.check_busy(self.heaters[h].target) {
-                return Ok(());
+        }
+        while self.kx.state != crate::klippy::State::Shutdown && self.heater_check_busy(h) {
+            if self.profile.creality && self.kx.break_heater {
+                self.cr.can_break_flag = 2;
+                self.kx.break_heater = false;
+                break;
             }
             let _ = self.get_last_move_time();
+            let t = self.temperatures();
+            self.respond_raw_ack(&t);
             self.pause(HOST_HZ);
         }
+        if self.profile.creality {
+            if self.cr.can_break_flag != 2 {
+                self.cr.can_break_flag = 3;
+            }
+            if bed {
+                self.cr.bed_temperature_wait = false;
+            } else {
+                self.cr.extruder_temperature_wait = false;
+            }
+        }
+        Ok(())
     }
 
     pub fn can_extrude(&self) -> bool {

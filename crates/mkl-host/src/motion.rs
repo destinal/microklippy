@@ -77,6 +77,8 @@ struct MBoard {
     get_clock: Vec<u8>,
     get_uptime: Vec<u8>,
     next_wake: Option<u64>,
+    /// SecondarySync's last_sync_time (print time).
+    last_sync_time: u64,
 }
 
 impl MBoard {
@@ -277,6 +279,7 @@ impl MotionCore {
             get_clock: Vec::new(),
             get_uptime: Vec::new(),
             next_wake: Some(0),
+            last_sync_time: 0,
         });
         self.boards.len() - 1
     }
@@ -367,6 +370,59 @@ impl MotionCore {
             }
             s.print_time = self.print_time;
             s.last_flush_time = self.last_flush_time;
+            for (i, b) in self.boards.iter().enumerate().take(MAX_BOARDS) {
+                s.maps[i] = b.print_map;
+                s.ests[i] = b.clock.as_ref().map(|c| c.estimate());
+            }
+        }
+    }
+
+    // ---- secondary boards (clocksync.SecondarySync)
+
+    /// connect(): the board's clock tied to the main board's print time now.
+    fn secondary_connect(&mut self, board: BoardId, t: u64) {
+        let main_pt = self.est_print_time(t);
+        let b = &mut self.boards[board];
+        let Some(cs) = &b.clock else { return };
+        let local = cs.clock_at(t);
+        b.print_map = ClockMap {
+            t0: main_pt,
+            c0: local,
+            num: b.freq.max(1),
+            den: HOST_HZ,
+        };
+        self.secondary_calibrate(board, 0, t);
+    }
+
+    /// calibrate_clock(): the line from print time to this board's clock, re-fitted so that it
+    /// meets the board's own clock estimate a few seconds ahead.
+    fn secondary_calibrate(&mut self, board: BoardId, print_time: u64, t: u64) {
+        let Some(main) = self.boards.first().and_then(|b| b.clock.as_ref().map(|c| (c.estimate(), b.print_map))) else {
+            return;
+        };
+        let (mest, mmap) = main;
+        let est_pt = mmap.time(mest.clock_at(t).max(0) as u64);
+        let sync1 = print_time.max(est_pt);
+        let ahead = (print_time as i128 + (print_time as i128 - est_pt as i128) * 5 / 2).max(0) as u64;
+        let b = &mut self.boards[board];
+        let sync2 = (sync1 + 4 * HOST_HZ).max(b.last_sync_time).max(ahead);
+        let sync2_sys = mest.time_of(mmap.clock(sync2) as i128);
+        let Some(cs) = &b.clock else { return };
+        let sync1_clock = b.print_map.clock(sync1);
+        let sync2_clock = cs.clock_at(sync2_sys);
+        if sync2_clock <= sync1_clock || sync2 <= sync1 {
+            return;
+        }
+        let map = ClockMap {
+            t0: sync1,
+            c0: sync1_clock,
+            num: sync2_clock - sync1_clock,
+            den: sync2 - sync1,
+        };
+        b.print_map = map;
+        b.last_sync_time = sync2;
+        for s in self.steppers.iter_mut().filter(|s| s.board == board) {
+            s.kin.set_clock_map(map);
         }
     }
 
@@ -465,6 +521,7 @@ impl MotionCore {
                 last_value: 0.0,
             }),
             ToMotion::FanSpeed { fan, value } => self.fan_speed(fan, self.print_time, value),
+            ToMotion::FanSpeedAt { fan, print_time, value } => self.fan_speed(fan, print_time, value),
             ToMotion::SetMoveCount { board, moves } => {
                 self.boards[board].ssync = Some(StepperSync::new(moves));
             }
@@ -730,7 +787,7 @@ impl MotionCore {
         f.last_value = value;
     }
 
-    /// MCU_pwm.set_pwm() of a fan: queue_digital_out at the print time.
+    /// MCU_pwm.set_pwm() of a fan (each of its pins): queue_digital_out at the print time.
     fn fan_pwm(&mut self, fan: usize, print_time: u64, value: f32) {
         let f = &self.fans[fan];
         let b = &mut self.boards[f.s.board];
@@ -738,12 +795,20 @@ impl MotionCore {
         let clock = b.print_map.clock(print_time);
         let v = if f.s.invert { 1.0 - value as f64 } else { value as f64 };
         let on = (v.clamp(0.0, 1.0) * f.s.pwm_max + 0.5) as i64;
-        if let Ok(data) = b.dict.encode(fmt, &[f.s.oid as i64, clock as i64, on]) {
-            let q = b.queue(f.s.queue);
-            b.link.send(q, Message::new(data, f.s.last_clock, clock));
-            b.next_wake = Some(0);
+        let mut pins: Vec<(u8, Queue, u64)> = vec![(f.s.oid, f.s.queue, f.s.last_clock)];
+        pins.extend(f.s.more.iter().copied());
+        for (oid, queue, last) in pins {
+            if let Ok(data) = b.dict.encode(fmt, &[oid as i64, clock as i64, on]) {
+                let q = b.queue(queue);
+                b.link.send(q, Message::new(data, last, clock));
+                b.next_wake = Some(0);
+            }
         }
-        self.fans[fan].s.last_clock = clock;
+        let f = &mut self.fans[fan];
+        f.s.last_clock = clock;
+        for m in f.s.more.iter_mut() {
+            m.2 = clock;
+        }
     }
 
     fn set_digital(&mut self, e: usize, print_time: u64, value: bool) {
@@ -978,6 +1043,9 @@ impl MotionCore {
                     if left <= 1 {
                         b.sync = SyncState::Running;
                         b.next_clock_query = receive_time;
+                        if board > 0 {
+                            self.secondary_connect(board, receive_time);
+                        }
                         self.publish();
                         self.send_up(FromMotion::ClockSynced { board });
                     } else {
@@ -1190,6 +1258,13 @@ impl MotionCore {
             self.next_stats = t + HOST_HZ;
             let est = self.est_print_time(t);
             self.clear_history_time = est.saturating_sub(MOVE_HISTORY_EXPIRE);
+            // toolhead.stats() -> mcu.check_active() -> calibrate_clock() of each secondary board
+            let pt = self.print_time.max(self.last_flush_time);
+            for b in 1..self.boards.len() {
+                if matches!(self.boards[b].sync, SyncState::Running) {
+                    self.secondary_calibrate(b, pt, t);
+                }
+            }
         }
         at(Some(self.next_stats));
         if self.drip.is_some() {

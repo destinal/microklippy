@@ -344,8 +344,19 @@ impl Dictionary {
                 .get(p.name.as_str())
                 .ok_or_else(|| Error::BadParam(format!("{}: no {}", text, p.name)))?;
             if p.ty == ParamType::Bytes {
-                out.push(v.len() as u8);
-                out.extend_from_slice(v.as_bytes());
+                // msgproto._parse_buffer(): the bytes in hexadecimal
+                let h = v.as_bytes();
+                if h.len() % 2 != 0 {
+                    return Err(Error::BadParam(format!("{}: {}={}", text, p.name, v)));
+                }
+                let mut bytes = Vec::with_capacity(h.len() / 2);
+                for pair in h.chunks(2) {
+                    let s = core::str::from_utf8(pair).unwrap_or("");
+                    let b = u8::from_str_radix(s, 16).map_err(|_| Error::BadParam(format!("{}: {}={}", text, p.name, v)))?;
+                    bytes.push(b);
+                }
+                out.push(bytes.len() as u8);
+                out.extend_from_slice(&bytes);
                 continue;
             }
             let n = match &p.enumeration {

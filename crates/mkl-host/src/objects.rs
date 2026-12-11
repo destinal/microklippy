@@ -1,0 +1,1090 @@
+// The printer objects of stage 1 besides heaters: temperature sensors
+// (thermistors and the MCU's own sensor), temperature_fan, heater_fan,
+// output_pin, multi_pin, static_digital_output, filament_switch_sensor (on
+// the MCU's button reports), idle_timeout, and the job objects' status
+// (print_stats, virtual_sdcard, pause_resume, display_status).
+//
+// Follows Klipper's klippy/extras/temperature_sensor.py, temperature_mcu.py,
+// adc_temperature.py, temperature_fan.py, heater_fan.py, fan.py,
+// output_pin.py, multi_pin.py, static_digital_output.py, buttons.py,
+// filament_switch_sensor.py, idle_timeout.py, print_stats.py and
+// display_status.py (Copyright (C) 2016-2024 Kevin O'Connor
+// <kevin@koconnor.net> and contributors), GPLv3, with Creality's changes
+// (the GD32F303 calibration, runout only while printing) in the creality-k1
+// profile.
+
+use crate::clock::now;
+use crate::gcode::GCmd;
+use crate::klippy::NEVER;
+use crate::klog;
+use crate::msgs::*;
+use crate::printer::{Cb, PResult, Printer};
+use mkl_config::thermistor::{builtin, Thermistor};
+use mkl_jinja::Value;
+use mkl_time::{ms, HOST_HZ};
+
+const SAMPLE_TIME: f64 = 0.001;
+const SAMPLE_COUNT: i64 = 8;
+const REPORT_TIME: f64 = 0.300;
+const RANGE_CHECK_COUNT: i64 = 4;
+const PIN_MIN_TIME: u64 = ms(100);
+
+/// Who receives an ADC's readings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AdcOwner {
+    None,
+    Heater(usize),
+    Sensor(usize),
+    TempFan(usize),
+}
+
+pub enum SensorKind {
+    Thermistor(Thermistor),
+    /// temperature_mcu: temp = base + adc * slope (set once the MCU's type is known)
+    Mcu { slope: f64, base: f64, mcu: usize },
+}
+
+impl SensorKind {
+    pub fn calc_temp(&self, v: f64) -> f64 {
+        match self {
+            SensorKind::Thermistor(t) => t.calc_temp(v),
+            SensorKind::Mcu { slope, base, .. } => base + v * slope,
+        }
+    }
+    pub fn calc_adc(&self, t: f64) -> f64 {
+        match self {
+            SensorKind::Thermistor(th) => th.calc_adc(t),
+            SensorKind::Mcu { slope, base, .. } => (t - base) / slope,
+        }
+    }
+}
+
+/// [temperature_sensor NAME]
+pub struct TempSensor {
+    pub name: String,
+    pub kind: SensorKind,
+    pub adc: usize,
+    pub min_temp: f64,
+    pub max_temp: f64,
+    pub last_temp: f64,
+    pub measured_min: f64,
+    pub measured_max: f64,
+}
+
+/// fan.Fan's settings, kept here; the motion core sets the pins.
+pub struct FanCfg {
+    /// index of the motion core's fan
+    pub motion: usize,
+    pub pwm: usize,
+    pub more_pwms: Vec<usize>,
+    pub max_power: f64,
+    pub kick_start_time: f64,
+    pub off_below: f64,
+    pub last_value: f64,
+}
+
+/// [temperature_fan NAME]
+pub struct TempFan {
+    pub name: String,
+    pub sensor: SensorKind,
+    pub adc: usize,
+    pub fan: usize,
+    pub min_temp: f64,
+    pub max_temp: f64,
+    pub target: f64,
+    pub target_conf: f64,
+    pub min_speed: f64,
+    pub max_speed: f64,
+    pub max_delta: f64,
+    pub heating: bool,
+    pub last_temp: f64,
+    pub last_temp_time: f64,
+    pub next_speed_time: f64,
+    pub last_speed_value: f64,
+}
+
+/// [heater_fan NAME]
+pub struct HeaterFan {
+    pub name: String,
+    pub fan: usize,
+    pub heaters: Vec<String>,
+    pub heater_temp: f64,
+    pub fan_speed: f64,
+    pub last_speed: f64,
+}
+
+/// [output_pin NAME]
+pub struct OutputPin {
+    pub name: String,
+    pub is_pwm: bool,
+    pub scale: f64,
+    pub last_value: f64,
+    /// the motion core's fan used to set it at a print time
+    pub fan: usize,
+    pub cycle_time: f64,
+}
+
+/// [filament_switch_sensor NAME] on buttons.py's MCU_buttons.
+pub struct FilamentSensor {
+    pub name: String,
+    pub mcu: usize,
+    pub pin: String,
+    pub pullup: i32,
+    pub invert: bool,
+    pub oid: Option<u8>,
+    pub ack_count: u8,
+    pub last_state: Option<bool>,
+    pub filament_present: bool,
+    pub enabled: bool,
+    pub pause_on_runout: bool,
+    pub runout_gcode: Option<usize>,
+    pub insert_gcode: Option<usize>,
+    pub pause_delay: f64,
+    pub event_delay: f64,
+    pub min_event_time: u64,
+}
+
+#[derive(Default)]
+pub struct IdleTimeout {
+    pub state: String,
+    pub timeout: f64,
+    pub idle_gcode: Option<usize>,
+    pub last_print_start: u64,
+}
+
+#[derive(Default)]
+pub struct PrintStats {
+    pub filename: String,
+    pub state: String,
+    pub message: String,
+    pub total_duration: f64,
+    pub print_duration: f64,
+    pub filament_used: f64,
+    pub power_loss: i64,
+    pub z_pos: f64,
+}
+
+#[derive(Default)]
+pub struct DisplayStatus {
+    pub message: Option<String>,
+    pub progress: Option<f64>,
+    pub expire_progress: u64,
+}
+
+/// The objects of this file, held by the printer.
+#[derive(Default)]
+pub struct Objects {
+    pub sensors: Vec<TempSensor>,
+    pub fans: Vec<FanCfg>,
+    pub temp_fans: Vec<TempFan>,
+    pub heater_fans: Vec<HeaterFan>,
+    pub output_pins: Vec<OutputPin>,
+    pub multi_pins: Vec<(String, Vec<String>)>,
+    pub filament: Vec<FilamentSensor>,
+    pub idle: Option<IdleTimeout>,
+    pub print_stats: Option<PrintStats>,
+    pub vsd_path: Option<String>,
+    pub pause_resume: Option<bool>,
+    pub display_status: Option<DisplayStatus>,
+    pub has_exclude_object: bool,
+    pub recover_velocity: f64,
+    pub pause_command_sent: bool,
+}
+
+fn secs(t: u64) -> f64 {
+    t as f64 / HOST_HZ as f64
+}
+
+impl Printer {
+    // ---- pins
+
+    /// The pins a description names: one, or a multi_pin's list.
+    fn expand_pins(&self, desc: &str) -> PResult<Vec<String>> {
+        let d = desc.trim();
+        let (inv, rest) = match d.strip_prefix('!') {
+            Some(r) => (true, r.trim()),
+            None => (false, d),
+        };
+        if let Some(name) = rest.strip_prefix("multi_pin:") {
+            let name = name.trim();
+            let Some((_, pins)) = self.obj.multi_pins.iter().find(|(n, _)| n == name) else {
+                return Err(format!("Unknown multi_pin '{name}'"));
+            };
+            if inv {
+                return Err("Can not invert a multi_pin".into());
+            }
+            return Ok(pins.clone());
+        }
+        Ok(vec![d.to_string()])
+    }
+
+    /// A temperature sensor's ADC (adc_temperature / temperature_mcu set it up the same way).
+    fn sensor_adc(&mut self, pin: &str, kind: &SensorKind, min_temp: f64, max_temp: f64, owner: AdcOwner) -> PResult<usize> {
+        let adc = self.setup_adc(pin)?;
+        let a = [kind.calc_adc(min_temp), kind.calc_adc(max_temp)];
+        let o = &mut self.adcs[adc];
+        o.report_time = REPORT_TIME;
+        o.sample_time = SAMPLE_TIME;
+        o.sample_count = SAMPLE_COUNT;
+        o.min_sample = a[0].min(a[1]);
+        o.max_sample = a[0].max(a[1]);
+        o.range_check_count = RANGE_CHECK_COUNT;
+        o.owner = owner;
+        Ok(adc)
+    }
+
+    fn thermistor_from(&self, sec: &str) -> PResult<Thermistor> {
+        let sensor_type = self.cfg.get_str(sec, "sensor_type")?;
+        let params = builtin(&sensor_type).ok_or_else(|| format!("Unknown temperature sensor '{sensor_type}'"))?;
+        let pullup = self.cfg.get_f64(sec, "pullup_resistor", Some(4700.))?;
+        let inline = self.cfg.get_f64(sec, "inline_resistor", Some(0.))?;
+        Ok(Thermistor::new(pullup, inline, params))
+    }
+
+    /// [temperature_sensor NAME]
+    pub fn load_temperature_sensor(&mut self, sec: &str) -> PResult<()> {
+        let min_temp = self.cfg.get_f64(sec, "min_temp", Some(-273.15))?;
+        let max_temp = self.cfg.get_f64(sec, "max_temp", Some(99999999.9))?;
+        let sensor_type = self.cfg.get_str(sec, "sensor_type")?;
+        let idx = self.obj.sensors.len();
+        let (kind, pin) = if sensor_type == "temperature_mcu" {
+            let mcu_name = self.cfg.get("".trim(), "").map(|s| s.to_string());
+            let _ = mcu_name;
+            let mcu = self.cfg.get(sec, "sensor_mcu").unwrap_or("mcu").to_string();
+            for k in ["sensor_temperature1", "sensor_adc1", "sensor_temperature2", "sensor_adc2"] {
+                let _ = self.cfg.get(sec, k);
+            }
+            let m = self.mcu_of(&mcu)?;
+            // the calibration follows the MCU's type, known once it has been identified
+            (SensorKind::Mcu { slope: 1., base: 0., mcu: m }, format!("{mcu}:ADC_TEMPERATURE"))
+        } else {
+            (SensorKind::Thermistor(self.thermistor_from(sec)?), self.cfg.get_str(sec, "sensor_pin")?)
+        };
+        let adc = self.sensor_adc(&pin, &kind, min_temp, max_temp, AdcOwner::Sensor(idx))?;
+        let _ = self.cfg.get(sec, "gcode_id");
+        self.obj.sensors.push(TempSensor {
+            name: sec.to_string(),
+            kind,
+            adc,
+            min_temp,
+            max_temp,
+            last_temp: 0.,
+            measured_min: f64::INFINITY,
+            measured_max: f64::NEG_INFINITY,
+        });
+        Ok(())
+    }
+
+    /// temperature_mcu's _mcu_identify(): the slope and base for the MCU's type, then the ADC's limits.
+    pub fn mcu_sensors_identified(&mut self) -> PResult<()> {
+        for i in 0..self.obj.sensors.len() {
+            let SensorKind::Mcu { mcu, .. } = self.obj.sensors[i].kind else { continue };
+            let d = self.mcus[mcu].dict.clone();
+            let mcu_type = d.constants.get("MCU").map(|v| v.trim_matches('"').to_string()).unwrap_or_default();
+            let adc_max = d.constant_f64("ADC_MAX").unwrap_or(4095.);
+            let calc_base = |slope: f64, temp: f64, adc: f64| temp - adc * slope;
+            let (slope, base) = if mcu_type.starts_with("gd32f303xe") && self.profile.creality {
+                let s = 3.3 / -0.004100;
+                (s, calc_base(s, 25., 1.45 / 3.3))
+            } else if mcu_type.starts_with("stm32f1") || mcu_type.starts_with("gd32f303") || mcu_type.starts_with("stm32f2") || mcu_type.starts_with("stm32f4") {
+                // config_stm32f1 (and its relatives without calibration values)
+                let s = 3.3 / -0.004300;
+                (s, calc_base(s, 25., 1.43 / 3.3))
+            } else if mcu_type.starts_with("linux") {
+                (1., 0.)
+            } else {
+                let s = 3.3 / -0.004300;
+                (s, calc_base(s, 25., 1.43 / 3.3))
+            };
+            let _ = adc_max;
+            self.obj.sensors[i].kind = SensorKind::Mcu { slope, base, mcu };
+            let (min_t, max_t, adc) = (self.obj.sensors[i].min_temp, self.obj.sensors[i].max_temp, self.obj.sensors[i].adc);
+            let a = [self.obj.sensors[i].kind.calc_adc(min_t), self.obj.sensors[i].kind.calc_adc(max_t)];
+            self.adcs[adc].min_sample = a[0].min(a[1]).max(0.);
+            self.adcs[adc].max_sample = a[0].max(a[1]).min(1.);
+            if self.adcs[adc].max_sample < self.adcs[adc].min_sample {
+                self.adcs[adc].max_sample = 1.;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- fans (fan.Fan) and pins
+
+    /// fan.Fan(): its PWM pin(s), the motion core's fan; `shutdown_speed` default as the module has it.
+    fn setup_fan_cfg(&mut self, sec: &str, default_shutdown: f64) -> PResult<usize> {
+        let max_power = self.cfg.get_f64(sec, "max_power", Some(1.))?;
+        let kick_start_time = self.cfg.get_f64(sec, "kick_start_time", Some(0.1))?;
+        let off_below = self.cfg.get_f64(sec, "off_below", Some(0.))?;
+        let cycle_time = self.cfg.get_f64(sec, "cycle_time", Some(0.010))?;
+        let hardware = self.cfg.get_bool(sec, "hardware_pwm", Some(false))?.unwrap_or(false);
+        let shutdown_speed = self.cfg.get_f64(sec, "shutdown_speed", Some(default_shutdown))?;
+        let pin = self.cfg.get_str(sec, "pin")?;
+        let pins = self.expand_pins(&pin)?;
+        let shutdown_power = shutdown_speed.min(max_power).max(0.);
+        let mut pwms = Vec::new();
+        for p in &pins {
+            let pwm = self.setup_pwm(p)?;
+            let o = &mut self.pwms[pwm];
+            o.max_duration = 0.;
+            o.cycle_time = cycle_time;
+            o.hardware = hardware;
+            let (mut sv, mut shv) = (0., shutdown_power);
+            if o.invert {
+                sv = 1. - sv;
+                shv = 1. - shv;
+            }
+            o.start_value = f64::clamp(sv, 0., 1.);
+            o.shutdown_value = f64::clamp(shv, 0., 1.);
+            o.motion_fan = true;
+            pwms.push(pwm);
+        }
+        if self.cfg.get(sec, "enable_pin").is_some() {
+            return Err("fan enable_pin is not supported yet".into());
+        }
+        let _ = self.cfg.get(sec, "tachometer_pin");
+        let idx = self.obj.fans.len();
+        self.obj.fans.push(FanCfg {
+            motion: 0,
+            pwm: pwms[0],
+            more_pwms: pwms[1..].to_vec(),
+            max_power,
+            kick_start_time,
+            off_below,
+            last_value: 0.,
+        });
+        Ok(idx)
+    }
+
+    /// [fan]: the part fan (M106/M107).
+    pub fn load_fan(&mut self, sec: &str) -> PResult<()> {
+        let f = self.setup_fan_cfg(sec, 0.)?;
+        self.part_fan = Some(f);
+        self.register_command("M106", |p, g| {
+            let s = g.get_float(p, "S", Some(255.))?;
+            let v = s.clamp(0., 255.) / 255.;
+            p.fan_at_last_move(p.part_fan.unwrap(), v as f32);
+            Ok(())
+        }, false, None)?;
+        self.register_command("M107", |p, _| {
+            p.fan_at_last_move(p.part_fan.unwrap(), 0.);
+            Ok(())
+        }, false, None)?;
+        Ok(())
+    }
+
+    /// [heater_fan NAME]
+    pub fn load_heater_fan(&mut self, sec: &str) -> PResult<()> {
+        let fan = self.setup_fan_cfg(sec, 1.)?;
+        let heaters: Vec<String> = self
+            .cfg
+            .get(sec, "heater")
+            .unwrap_or("extruder")
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let heater_temp = self.cfg.get_f64(sec, "heater_temp", Some(50.))?;
+        let fan_speed = self.cfg.get_f64(sec, "fan_speed", Some(1.))?;
+        self.obj.heater_fans.push(HeaterFan {
+            name: sec.to_string(),
+            fan,
+            heaters,
+            heater_temp,
+            fan_speed,
+            last_speed: 0.,
+        });
+        Ok(())
+    }
+
+    /// [temperature_fan NAME]
+    pub fn load_temperature_fan(&mut self, sec: &str) -> PResult<()> {
+        let fan = self.setup_fan_cfg(sec, 0.)?;
+        let min_temp = self.cfg.get_f64(sec, "min_temp", None)?;
+        let max_temp = self.cfg.get_f64(sec, "max_temp", None)?;
+        let idx = self.obj.temp_fans.len();
+        let th = self.thermistor_from(sec)?;
+        let kind = SensorKind::Thermistor(th);
+        let pin = self.cfg.get_str(sec, "sensor_pin")?;
+        let adc = self.sensor_adc(&pin, &kind, min_temp, max_temp, AdcOwner::TempFan(idx))?;
+        let max_speed = self.cfg.get_f64(sec, "max_speed", Some(1.))?;
+        let min_speed = self.cfg.get_f64(sec, "min_speed", Some(0.3))?;
+        let target = self.cfg.get_f64(sec, "target_temp", Some(40.))?;
+        let control = self.cfg.get(sec, "control").unwrap_or("").to_string();
+        if control != "watermark" {
+            return Err(format!("temperature_fan control '{control}' is not supported yet"));
+        }
+        let max_delta = self.cfg.get_f64(sec, "max_delta", Some(2.0))?;
+        let _ = self.cfg.get(sec, "gcode_id");
+        self.obj.temp_fans.push(TempFan {
+            name: sec.to_string(),
+            sensor: kind,
+            adc,
+            fan,
+            min_temp,
+            max_temp,
+            target,
+            target_conf: target,
+            min_speed,
+            max_speed,
+            max_delta,
+            heating: false,
+            last_temp: 0.,
+            last_temp_time: 0.,
+            next_speed_time: 0.,
+            last_speed_value: 0.,
+        });
+        let short = sec.split_whitespace().last().unwrap_or("").to_string();
+        self.register_mux_command(
+            "SET_TEMPERATURE_FAN_TARGET",
+            "TEMPERATURE_FAN",
+            Some(&short),
+            cmd_set_temperature_fan_target,
+            idx,
+            Some("Sets a temperature fan target and fan speed limits"),
+        )?;
+        Ok(())
+    }
+
+    /// [output_pin NAME]
+    pub fn load_output_pin(&mut self, sec: &str) -> PResult<()> {
+        let is_pwm = self.cfg.get_bool(sec, "pwm", Some(false))?.unwrap_or(false);
+        let pin = self.cfg.get_str(sec, "pin")?;
+        let scale = if is_pwm { self.cfg.get_f64(sec, "scale", Some(1.))? } else { 1. };
+        let cycle_time = if is_pwm { self.cfg.get_f64(sec, "cycle_time", Some(0.100))? } else { 0.100 };
+        let hardware = if is_pwm { self.cfg.get_bool(sec, "hardware_pwm", Some(false))?.unwrap_or(false) } else { false };
+        if self.cfg.get(sec, "static_value").is_some() {
+            return Err("output_pin static_value is not supported yet".into());
+        }
+        let _ = self.cfg.get(sec, "maximum_mcu_duration");
+        let value = self.cfg.get_f64(sec, "value", Some(0.))? / scale;
+        let shutdown_value = self.cfg.get_f64(sec, "shutdown_value", Some(0.))? / scale;
+        let fan_index = self.obj.fans.len();
+        let pwm = if is_pwm {
+            let pwm = self.setup_pwm(&pin)?;
+            let o = &mut self.pwms[pwm];
+            o.cycle_time = cycle_time;
+            o.hardware = hardware;
+            o.max_duration = 0.;
+            let (mut sv, mut shv) = (value, shutdown_value);
+            if o.invert {
+                sv = 1. - sv;
+                shv = 1. - shv;
+            }
+            o.start_value = f64::clamp(sv, 0., 1.);
+            o.shutdown_value = f64::clamp(shv, 0., 1.);
+            o.motion_fan = true;
+            pwm
+        } else {
+            // a digital pin, set through the same path (on_ticks 0 or 1)
+            let pwm = self.setup_pwm(&pin)?;
+            let o = &mut self.pwms[pwm];
+            o.digital = true;
+            o.max_duration = 0.;
+            let inv = o.invert;
+            o.start_value = if (value != 0.) != inv { 1. } else { 0. };
+            o.shutdown_value = if (shutdown_value != 0.) != inv { 1. } else { 0. };
+            o.motion_fan = true;
+            pwm
+        };
+        self.obj.fans.push(FanCfg {
+            motion: 0,
+            pwm,
+            more_pwms: Vec::new(),
+            max_power: 1.,
+            kick_start_time: 0.,
+            off_below: 0.,
+            last_value: value,
+        });
+        let name = sec.split_whitespace().last().unwrap_or("").to_string();
+        let idx = self.obj.output_pins.len();
+        self.obj.output_pins.push(OutputPin {
+            name: sec.to_string(),
+            is_pwm,
+            scale,
+            last_value: value,
+            fan: fan_index,
+            cycle_time,
+        });
+        self.register_mux_command("SET_PIN", "PIN", Some(&name), cmd_set_pin, idx, Some("Set the value of an output pin"))?;
+        Ok(())
+    }
+
+    /// [static_digital_output NAME]: pins set once at configuration.
+    pub fn load_static_digital_output(&mut self, sec: &str) -> PResult<()> {
+        let pins = self.cfg.get_str(sec, "pins")?;
+        for p in pins.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let d = self.setup_digital_out(p, false)?;
+            let inv = self.douts[d].invert;
+            self.douts[d].start_value = !inv;
+            self.douts[d].shutdown_value = !inv;
+            self.douts[d].is_static = true;
+        }
+        Ok(())
+    }
+
+    /// [multi_pin NAME]
+    pub fn load_multi_pin(&mut self, sec: &str) -> PResult<()> {
+        let name = sec.split_whitespace().last().unwrap_or("").to_string();
+        let pins = self.cfg.get_str(sec, "pins")?;
+        let mut list: Vec<String> = pins.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        // a chip name before the first pin applies to the others ("nozzle_mcu:PB5,PB2")
+        if let Some((chip, _)) = list.first().and_then(|p| p.split_once(':')).map(|(c, r)| (c.to_string(), r.to_string())) {
+            for p in list.iter_mut().skip(1) {
+                if !p.contains(':') {
+                    *p = format!("{chip}:{p}");
+                }
+            }
+        }
+        self.obj.multi_pins.push((name, list));
+        Ok(())
+    }
+
+    /// [filament_switch_sensor NAME]
+    pub fn load_filament_sensor(&mut self, sec: &str) -> PResult<()> {
+        let pin = self.cfg.get_str(sec, "switch_pin")?;
+        let p = mkl_config::pins::parse_pin(&pin, true, true)?;
+        let mcu = self.mcu_of(&p.chip)?;
+        let pause_on_runout = self.cfg.get_bool(sec, "pause_on_runout", Some(true))?.unwrap_or(true);
+        let runout_gcode = match self.cfg.get(sec, "runout_gcode").map(|s| s.to_string()) {
+            Some(t) => Some(self.add_template(&format!("{sec}:runout_gcode"), &t)?),
+            None => None,
+        };
+        let insert_gcode = match self.cfg.get(sec, "insert_gcode").map(|s| s.to_string()) {
+            Some(t) => Some(self.add_template(&format!("{sec}:insert_gcode"), &t)?),
+            None => None,
+        };
+        let pause_delay = self.cfg.get_f64(sec, "pause_delay", Some(0.5))?;
+        let event_delay = self.cfg.get_f64(sec, "event_delay", Some(3.))?;
+        let idx = self.obj.filament.len();
+        self.obj.filament.push(FilamentSensor {
+            name: sec.to_string(),
+            mcu,
+            pin: p.pin,
+            pullup: p.pullup,
+            invert: p.invert,
+            oid: None,
+            ack_count: 0,
+            last_state: None,
+            filament_present: false,
+            enabled: true,
+            pause_on_runout,
+            runout_gcode,
+            insert_gcode,
+            pause_delay,
+            event_delay,
+            min_event_time: 0,
+        });
+        self.mcus[mcu].callbacks.push(Cb::Buttons(idx));
+        let short = sec.split_whitespace().last().unwrap_or("").to_string();
+        self.register_mux_command("QUERY_FILAMENT_SENSOR", "SENSOR", Some(&short), cmd_query_filament_sensor, idx, Some("Query the status of the Filament Sensor"))?;
+        self.register_mux_command("SET_FILAMENT_SENSOR", "SENSOR", Some(&short), cmd_set_filament_sensor, idx, Some("Sets the filament sensor on/off"))?;
+        Ok(())
+    }
+
+    /// buttons_state: acknowledge, then the sensor's new state.
+    pub fn handle_buttons_state(&mut self, board: BoardId, msg: &mkl_proto::Msg) {
+        let oid = msg.int("oid") as u8;
+        let Some(i) = self
+            .obj
+            .filament
+            .iter()
+            .position(|f| f.oid == Some(oid) && self.mcus[f.mcu].board == board)
+        else {
+            return;
+        };
+        let ack_count = msg.int("ack_count") as u8;
+        let state = msg.bytes("state").to_vec();
+        let mcu = self.obj.filament[i].mcu;
+        let last = self.obj.filament[i].ack_count;
+        let ack_diff = ack_count.wrapping_sub(last) as usize;
+        let new_count = state.len().saturating_sub(ack_diff);
+        let new_buttons = &state[new_count.min(state.len())..];
+        if new_buttons.is_empty() {
+            return;
+        }
+        let nc = last.wrapping_add(new_buttons.len() as u8);
+        self.obj.filament[i].ack_count = nc;
+        let _ = self.send_text(mcu, &format!("buttons_ack oid={oid} count={}", new_buttons.len()));
+        for b in new_buttons.to_vec() {
+            let pressed = b & 1 != 0;
+            self.filament_note(i, pressed);
+        }
+    }
+
+    /// RunoutHelper.note_filament_present()
+    fn filament_note(&mut self, i: usize, present: bool) {
+        let f = &mut self.obj.filament[i];
+        if Some(present) == f.last_state && f.filament_present == present {
+            return;
+        }
+        f.last_state = Some(present);
+        if present == f.filament_present {
+            return;
+        }
+        f.filament_present = present;
+        let t = now();
+        let printing = if self.profile.creality {
+            self.obj.print_stats.as_ref().is_some_and(|p| p.state == "printing")
+        } else {
+            self.obj.idle.as_ref().is_some_and(|x| x.state == "Printing")
+        };
+        let f = &self.obj.filament[i];
+        if !self.kx.is_printer_ready || !f.enabled || t < f.min_event_time {
+            return;
+        }
+        let name = f.name.split_whitespace().last().unwrap_or("").to_string();
+        if present {
+            if !printing {
+                if let Some(tmpl) = f.insert_gcode {
+                    self.obj.filament[i].min_event_time = NEVER;
+                    klog!("Filament Sensor {name}: insert event detected");
+                    let script = self.render_template_simple(tmpl).unwrap_or_default();
+                    self.queue_script(script, None);
+                    self.obj.filament[i].min_event_time = now() + mkl_time::secs(self.obj.filament[i].event_delay);
+                }
+            }
+        } else if printing {
+            klog!("Filament Sensor {name}: runout event detected");
+            let mut script = String::new();
+            if f.pause_on_runout {
+                script.push_str("PAUSE\n");
+            }
+            if let Some(tmpl) = f.runout_gcode {
+                script.push_str(&self.render_template_simple(tmpl).unwrap_or_default());
+            }
+            self.obj.filament[i].min_event_time = now() + mkl_time::secs(self.obj.filament[i].event_delay);
+            if !script.is_empty() {
+                self.queue_script(script, None);
+            }
+        }
+    }
+
+    // ---- readings
+
+    /// A temperature sensor or temperature fan's reading.
+    pub fn adc_temperature(&mut self, owner: AdcOwner, read_time: u64, v: f64) {
+        match owner {
+            AdcOwner::Sensor(s) => {
+                let x = &mut self.obj.sensors[s];
+                let t = x.kind.calc_temp(v);
+                x.last_temp = t;
+                if t != 0. {
+                    x.measured_min = x.measured_min.min(t);
+                    x.measured_max = x.measured_max.max(t);
+                }
+            }
+            AdcOwner::TempFan(f) => {
+                let t = self.obj.temp_fans[f].sensor.calc_temp(v);
+                self.temp_fan_callback(f, secs(read_time), t);
+            }
+            _ => {}
+        }
+    }
+
+    /// temperature_fan: watermark control on each reading.
+    fn temp_fan_callback(&mut self, f: usize, read_time: f64, temp: f64) {
+        let x = &mut self.obj.temp_fans[f];
+        x.last_temp = temp;
+        x.last_temp_time = read_time;
+        let target = x.target;
+        // ControlBangBang (temperature_fan.py): cools above the target
+        if x.heating && temp <= target - x.max_delta {
+            x.heating = false;
+        } else if !x.heating && temp >= target + x.max_delta {
+            x.heating = true;
+        }
+        let value = if x.heating { x.max_speed } else { 0. };
+        // set_speed()
+        let mut value = if value <= 0. { 0. } else if value < x.min_speed { x.min_speed } else { value };
+        if x.target <= 0. {
+            value = 0.;
+        }
+        if (read_time < x.next_speed_time || x.last_speed_value == 0.) && (value - x.last_speed_value).abs() < 0.05 {
+            return;
+        }
+        let speed_time = read_time + REPORT_TIME;
+        x.next_speed_time = speed_time + 0.75 * 10.;
+        x.last_speed_value = value;
+        let fan = x.fan;
+        self.fan_set_speed(fan, mkl_time::secs(speed_time), value);
+    }
+
+    /// fan.set_speed(print_time, value) through the motion core.
+    pub fn fan_set_speed(&mut self, fan: usize, print_time: u64, value: f64) {
+        let f = &mut self.obj.fans[fan];
+        let v = if value < f.off_below { 0. } else { value };
+        f.last_value = (v * f.max_power).clamp(0., f.max_power);
+        let m = f.motion;
+        self.motion(ToMotion::FanSpeedAt {
+            fan: m,
+            print_time,
+            value: value as f32,
+        });
+    }
+
+    // ---- timers
+
+    /// heater_fan's once-a-second check.
+    pub fn heater_fans_timer(p: &mut Printer, _arg: usize, t: u64) -> u64 {
+        for i in 0..p.obj.heater_fans.len() {
+            let hf = &p.obj.heater_fans[i];
+            let mut speed = 0.;
+            for h in &hf.heaters {
+                if let Ok(hi) = p.heater_index(h) {
+                    let (cur, target) = p.heater_get_temp(hi);
+                    if target != 0. || cur > hf.heater_temp {
+                        speed = hf.fan_speed;
+                    }
+                }
+            }
+            if speed != p.obj.heater_fans[i].last_speed {
+                p.obj.heater_fans[i].last_speed = speed;
+                let pt = p.est_print_time(now()) + PIN_MIN_TIME;
+                let fan = p.obj.heater_fans[i].fan;
+                p.fan_set_speed(fan, pt, speed);
+            }
+        }
+        t + HOST_HZ
+    }
+
+    /// idle_timeout's state: Printing while moves are queued, Ready after, Idle after the timeout.
+    pub fn idle_timer(p: &mut Printer, _arg: usize, t: u64) -> u64 {
+        let Some(idle) = &p.obj.idle else { return NEVER };
+        let busy = p.kx.mutex_held > 0 || !p.th.lookahead.queue.is_empty();
+        let est = p.est_print_time(t);
+        let pt = p.shared.lock().unwrap().print_time;
+        let moving = pt > est;
+        let state = idle.state.clone();
+        if busy || moving {
+            if state != "Printing" {
+                p.obj.idle.as_mut().unwrap().state = "Printing".into();
+                p.obj.idle.as_mut().unwrap().last_print_start = t;
+            }
+            return t + ms(500);
+        }
+        if state == "Printing" {
+            let i = p.obj.idle.as_mut().unwrap();
+            i.state = "Ready".into();
+            i.last_print_start = t;
+            return t + ms(500);
+        }
+        if state == "Ready" {
+            let i = p.obj.idle.as_ref().unwrap();
+            if secs(t - i.last_print_start) >= i.timeout {
+                if let Some(tmpl) = i.idle_gcode {
+                    let script = p.render_template_simple(tmpl).unwrap_or_default();
+                    p.queue_script(script, None);
+                }
+                p.obj.idle.as_mut().unwrap().state = "Idle".into();
+            }
+        }
+        t + ms(500)
+    }
+
+    pub fn load_idle_timeout(&mut self, sec: &str) -> PResult<()> {
+        let timeout = self.cfg.get_f64(sec, "timeout", Some(600.))?;
+        let gcode = self.cfg.get(sec, "gcode").unwrap_or("\nTURN_OFF_HEATERS\nM84\n").to_string();
+        let t = self.add_template(&format!("{sec}:gcode"), &gcode)?;
+        self.obj.idle = Some(IdleTimeout {
+            state: "Idle".into(),
+            timeout,
+            idle_gcode: Some(t),
+            last_print_start: 0,
+        });
+        self.register_command("SET_IDLE_TIMEOUT", |p, g| {
+            let cur = p.obj.idle.as_ref().map(|i| i.timeout).unwrap_or(600.);
+            let t = g.get_float_lim(p, "TIMEOUT", Some(cur), None, None, Some(0.), None)?;
+            if let Some(i) = p.obj.idle.as_mut() {
+                i.timeout = t;
+            }
+            p.respond_info(&format!("idle_timeout: Timeout set to {t:.2} s"), true);
+            Ok(())
+        }, false, Some("Set the idle timeout in seconds"))?;
+        Ok(())
+    }
+
+    // ---- status of these objects
+
+    pub fn objects_status(&mut self, name: &str, eventtime: u64) -> Option<Value> {
+        let r2 = |x: f64| (x * 100.).round() / 100.;
+        if let Some(s) = self.obj.sensors.iter().find(|s| s.name == name) {
+            let (mn, mx) = if s.measured_min.is_finite() { (s.measured_min, s.measured_max) } else { (0., 0.) };
+            return Some(Value::dict(vec![
+                ("temperature", Value::Float(r2(s.last_temp))),
+                ("measured_min_temp", Value::Float(r2(mn))),
+                ("measured_max_temp", Value::Float(r2(mx))),
+            ]));
+        }
+        if let Some(f) = self.obj.temp_fans.iter().find(|f| f.name == name) {
+            let speed = self.obj.fans[f.fan].last_value;
+            return Some(Value::dict(vec![
+                ("speed", Value::Float(speed)),
+                ("rpm", Value::None),
+                ("temperature", Value::Float(r2(f.last_temp))),
+                ("target", Value::Float(f.target)),
+            ]));
+        }
+        if let Some(f) = self.obj.heater_fans.iter().find(|f| f.name == name) {
+            return Some(Value::dict(vec![("speed", Value::Float(self.obj.fans[f.fan].last_value)), ("rpm", Value::None)]));
+        }
+        if name == "fan" {
+            if let Some(f) = self.part_fan {
+                return Some(Value::dict(vec![("speed", Value::Float(self.obj.fans[f].last_value)), ("rpm", Value::None)]));
+            }
+        }
+        if let Some(o) = self.obj.output_pins.iter().find(|o| o.name == name) {
+            return Some(Value::dict(vec![("value", Value::Float(o.last_value))]));
+        }
+        if let Some(f) = self.obj.filament.iter().find(|f| f.name == name) {
+            return Some(Value::dict(vec![
+                ("filament_detected", Value::Bool(f.filament_present)),
+                ("enabled", Value::Bool(f.enabled)),
+            ]));
+        }
+        match name {
+            "idle_timeout" => self.obj.idle.as_ref().map(|i| {
+                let pt = if i.state == "Printing" { secs(eventtime.saturating_sub(i.last_print_start)) } else { 0. };
+                Value::dict(vec![("state", Value::from(i.state.as_str())), ("printing_time", Value::Float(pt))])
+            }),
+            "print_stats" => self.obj.print_stats.as_ref().map(|s| {
+                let mut items = vec![
+                    ("filename", Value::from(s.filename.as_str())),
+                    ("total_duration", Value::Float(s.total_duration)),
+                    ("print_duration", Value::Float(s.print_duration)),
+                    ("filament_used", Value::Float(s.filament_used)),
+                    ("state", Value::from(s.state.as_str())),
+                    ("message", Value::from(s.message.as_str())),
+                    ("info", Value::dict(vec![("total_layer", Value::None), ("current_layer", Value::None)])),
+                ];
+                if self.profile.creality {
+                    items.push(("power_loss", Value::Int(s.power_loss)));
+                    items.push(("z_pos", Value::Float(s.z_pos)));
+                }
+                Value::dict(items)
+            }),
+            "virtual_sdcard" => self.obj.vsd_path.as_ref().map(|_| {
+                let mut items = vec![
+                    ("file_path", Value::None),
+                    ("progress", Value::Float(0.)),
+                    ("is_active", Value::Bool(false)),
+                    ("file_position", Value::Int(0)),
+                    ("file_size", Value::Int(0)),
+                ];
+                if self.profile.creality {
+                    items.push(("first_layer_stop", Value::Bool(false)));
+                    items.push(("layer", Value::Int(0)));
+                    items.push(("layer_count", Value::Int(0)));
+                    items.push(("run_dis", Value::Float(0.)));
+                }
+                Value::dict(items)
+            }),
+            "pause_resume" => self.obj.pause_resume.map(|p| Value::dict(vec![("is_paused", Value::Bool(p))])),
+            "display_status" => {
+                let progress = self.obj.display_status.as_ref()?.progress;
+                let message = self.obj.display_status.as_ref()?.message.clone();
+                let progress = match progress {
+                    Some(p) => p,
+                    None => 0.,
+                };
+                Some(Value::dict(vec![
+                    ("progress", Value::Float(progress)),
+                    ("message", message.map(Value::from).unwrap_or(Value::None)),
+                ]))
+            }
+            "exclude_object" if self.obj.has_exclude_object => Some(Value::dict(vec![
+                ("objects", Value::from(Vec::<Value>::new())),
+                ("excluded_objects", Value::from(Vec::<Value>::new())),
+                ("current_object", Value::None),
+            ])),
+            _ => None,
+        }
+    }
+
+    pub fn objects_names(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        for s in &self.obj.sensors {
+            v.push(s.name.clone());
+        }
+        for f in &self.obj.temp_fans {
+            v.push(f.name.clone());
+        }
+        for f in &self.obj.heater_fans {
+            v.push(f.name.clone());
+        }
+        for o in &self.obj.output_pins {
+            v.push(o.name.clone());
+        }
+        for f in &self.obj.filament {
+            v.push(f.name.clone());
+        }
+        if self.part_fan.is_some() {
+            v.push("fan".into());
+        }
+        for (n, on) in [
+            ("idle_timeout", self.obj.idle.is_some()),
+            ("print_stats", self.obj.print_stats.is_some()),
+            ("virtual_sdcard", self.obj.vsd_path.is_some()),
+            ("pause_resume", self.obj.pause_resume.is_some()),
+            ("display_status", self.obj.display_status.is_some()),
+            ("exclude_object", self.obj.has_exclude_object),
+        ] {
+            if on {
+                v.push(n.into());
+            }
+        }
+        v
+    }
+
+    pub fn has_temperature_sensor(&self, name: &str) -> bool {
+        self.heater_index(name).is_ok()
+            || self.obj.sensors.iter().any(|s| s.name == name)
+            || self.obj.temp_fans.iter().any(|s| s.name == name)
+    }
+
+    pub fn sensor_temperature(&self, name: &str) -> Option<f64> {
+        if let Ok(h) = self.heater_index(name) {
+            return Some(self.heater_get_temp(h).0);
+        }
+        if let Some(s) = self.obj.sensors.iter().find(|s| s.name == name) {
+            return Some(s.last_temp);
+        }
+        self.obj.temp_fans.iter().find(|s| s.name == name).map(|s| s.last_temp)
+    }
+}
+
+// ---- pause_resume (Copyright (C) 2019 Eric Callahan <arksine.code@gmail.com>, with
+// Creality's keys and power-loss file in the creality-k1 profile)
+
+impl Printer {
+    pub fn load_pause_resume(&mut self, sec: &str) -> PResult<()> {
+        let v = self.cfg.get_f64(sec, "recover_velocity", Some(50.))?;
+        self.obj.pause_resume = Some(false);
+        self.obj.recover_velocity = v;
+        self.register_command("PAUSE", cmd_pause, false, Some("Pauses the current print"))?;
+        self.register_command("RESUME", cmd_resume, false, Some("Resumes the print from a pause"))?;
+        self.register_command("CLEAR_PAUSE", |p, _| {
+            p.obj.pause_resume = Some(false);
+            p.obj.pause_command_sent = false;
+            Ok(())
+        }, false, Some("Clears the current paused state without resuming the print"))?;
+        self.register_command("CANCEL_PRINT", cmd_cancel_print, false, Some("Cancel the current print"))?;
+        Ok(())
+    }
+
+    /// send_pause_command(): the print from the virtual SD card pauses (stage 4), else the host is told.
+    pub fn send_pause_command(&mut self) {
+        if !self.obj.pause_command_sent {
+            self.respond_info("action:paused", true);
+            self.obj.pause_command_sent = true;
+        }
+    }
+}
+
+fn cmd_pause(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
+    if p.obj.pause_resume == Some(true) {
+        let m = p.cx_raw(r#"{"code":"key211", "msg": "Print already paused", "values": []}"#.into(), "Print already paused".into());
+        p.respond_info(&m, true);
+        return Ok(());
+    }
+    p.send_pause_command();
+    p.run_script("SAVE_GCODE_STATE NAME=PAUSE_STATE")?;
+    p.obj.pause_resume = Some(true);
+    if p.profile.creality {
+        crate::creality::report_information("key601");
+    }
+    Ok(())
+}
+
+fn cmd_resume(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    if p.obj.pause_resume != Some(true) {
+        let m = p.cx_raw(r#"{"code": "key16", "msg": "Print is not paused, resume aborted"}"#.into(), "Print is not paused, resume aborted".into());
+        p.respond_info(&m, true);
+        return Ok(());
+    }
+    let velocity = g.get_float(p, "VELOCITY", Some(p.obj.recover_velocity))?;
+    p.run_script(&format!("RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED={velocity:.4}"))?;
+    p.respond_info("action:resumed", true);
+    p.obj.pause_command_sent = false;
+    p.obj.pause_resume = Some(false);
+    if p.profile.creality {
+        let path = format!("{}/print_file_name.json", crate::creality::USERDATA);
+        if let Some(mut j) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
+            if let Some(o) = j.as_object_mut() {
+                o.insert("variable_z_safe_pause".into(), serde_json::json!(0));
+            }
+            let _ = std::fs::write(&path, crate::klippy::py_json_dumps(&j));
+        }
+        crate::creality::report_information("key602");
+    }
+    Ok(())
+}
+
+fn cmd_cancel_print(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
+    p.respond_info("action:cancel", true);
+    p.obj.pause_resume = Some(false);
+    p.obj.pause_command_sent = false;
+    if p.profile.creality {
+        crate::creality::report_information("key603");
+    }
+    Ok(())
+}
+
+fn cmd_set_pin(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let i = g.arg;
+    let (scale, is_pwm, fan) = (p.obj.output_pins[i].scale, p.obj.output_pins[i].is_pwm, p.obj.output_pins[i].fan);
+    let value = g.get_float_lim(p, "VALUE", None, Some(0.), Some(scale), None, None)? / scale;
+    let _cycle = g.get_float_lim(p, "CYCLE_TIME", Some(p.obj.output_pins[i].cycle_time), None, Some(5.), Some(0.), None)?;
+    if !is_pwm && value != 0. && value != 1. {
+        return Err("Invalid pin value".into());
+    }
+    p.obj.output_pins[i].last_value = value;
+    p.obj.fans[fan].last_value = value;
+    let m = p.obj.fans[fan].motion;
+    p.fan_at_last_move(m, value as f32);
+    Ok(())
+}
+
+fn cmd_set_temperature_fan_target(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let i = g.arg;
+    let conf = p.obj.temp_fans[i].target_conf;
+    let temp = g.get_float(p, "TARGET", Some(conf))?;
+    let (mn, mx) = (p.obj.temp_fans[i].min_temp, p.obj.temp_fans[i].max_temp);
+    if temp != 0. && (temp < mn || temp > mx) {
+        let name = p.obj.temp_fans[i].name.split_whitespace().last().unwrap_or("").to_string();
+        return Err(p.cx_raw(
+            format!(
+                r#"{{"code":"key339", "msg":"TemperatureFan {name} Requested temperature ({temp:.1}) out of range ({mn:.1}:{mx:.1})", "values":["{name}", {temp:.1}, {mn:.1}, {mx:.1}]}}"#
+            ),
+            format!("Requested temperature ({temp:.1}) out of range ({mn:.1}:{mx:.1})"),
+        ));
+    }
+    let min_speed = g.get_float(p, "MIN_SPEED", Some(p.obj.temp_fans[i].min_speed))?;
+    let max_speed = g.get_float(p, "MAX_SPEED", Some(p.obj.temp_fans[i].max_speed))?;
+    if min_speed > max_speed {
+        return Err(format!("Requested min speed ({min_speed:.1}) is greater than max speed ({max_speed:.1})"));
+    }
+    let f = &mut p.obj.temp_fans[i];
+    f.target = temp;
+    f.min_speed = min_speed.clamp(0., 1.);
+    f.max_speed = max_speed.clamp(0., 1.);
+    Ok(())
+}
+
+fn cmd_query_filament_sensor(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let f = &p.obj.filament[g.arg];
+    let name = f.name.split_whitespace().last().unwrap_or("");
+    let msg = if f.filament_present {
+        format!("Filament Sensor {name}: filament detected")
+    } else {
+        format!("Filament Sensor {name}: filament not detected")
+    };
+    p.respond_info(&msg, true);
+    Ok(())
+}
+
+fn cmd_set_filament_sensor(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let e = g.get_int(p, "ENABLE", Some(1))?;
+    p.obj.filament[g.arg].enabled = e != 0;
+    Ok(())
+}
