@@ -122,6 +122,9 @@ pub struct TrapQ {
     pub history: VecDeque<Segment>,
 }
 
+/// The longest piece a move's part is kept in (host ticks): 0.5 s.
+const MAX_SEGMENT: u64 = 500_000_000;
+
 /// The longest null segment put in front of the first move (MAX_NULL_MOVE): positions
 /// before a move are looked up within it (input shaping, pressure advance).
 const MAX_NULL_MOVE: u64 = 1_000_000_000;
@@ -172,21 +175,34 @@ impl TrapQ {
                 continue;
             }
             let ticks = part_ticks(dur_s);
-            let seg = Segment {
-                print_time: t,
-                move_t: ticks,
-                move_t_s: dur_s,
-                start_v: v0,
-                half_accel: ha,
-                start_pos: pos,
-                axes_r: m.axes_r,
-            };
-            let d = seg.distance(dur_s);
-            for (p, r) in pos.iter_mut().zip(m.axes_r) {
-                *p += (r * d * PM_PER_MM) as i64;
+            // a long part in pieces of at most MAX_SEGMENT: the same motion, each piece starting where
+            // and as fast as the last ended, so that a time within one stays exact to tens of ns in
+            // float32 (a part's own clock runs from its start)
+            let pieces = ticks.div_ceil(MAX_SEGMENT).max(1);
+            let mut done = 0u64;
+            let mut v = v0;
+            for k in 1..=pieces {
+                let upto = ticks * k / pieces;
+                let piece = upto - done;
+                let piece_s = if pieces == 1 { dur_s } else { piece as f32 * 1.0e-9 };
+                let seg = Segment {
+                    print_time: t,
+                    move_t: piece,
+                    move_t_s: piece_s,
+                    start_v: v,
+                    half_accel: ha,
+                    start_pos: pos,
+                    axes_r: m.axes_r,
+                };
+                let d = seg.distance(piece_s);
+                for (p, r) in pos.iter_mut().zip(m.axes_r) {
+                    *p += (r * d * PM_PER_MM) as i64;
+                }
+                v += 2.0 * ha * piece_s;
+                t += piece;
+                done = upto;
+                self.add(seg);
             }
-            t += ticks;
-            self.add(seg);
         }
         t
     }

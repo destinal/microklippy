@@ -187,13 +187,13 @@ fn pa_move_integrate(m: &Segment, pa: f32, base: f32, start: f32, end: f32, time
     wgt_ext - time_offset * iext
 }
 
-/// The integral over [start, end] (within move m, which starts `base` mm from the reference)
-/// of (t - time_offset) * pa_position(t) (pa_move_integrate()'s wgt_ext - time_offset * iext).
+/// The integral over `l` s of move m from `s0` s into it (m starts `base` mm from the reference)
+/// of (t - time_offset) * pa_position(t), where `c` = s0 - time_offset (pa_move_integrate()'s
+/// wgt_ext - time_offset * iext). Lengths and offsets come in relative, never as differences of
+/// absolute times: in float32, t +- 0.02 s late in a long move would carry half a microsecond of
+/// rounding into the window's edges, which the weighting multiplies into the position.
 #[cfg(not(feature = "pa-absolute-form"))]
-fn pa_move_integrate(m: &Segment, pa: f32, base: f32, start: f32, end: f32, time_offset: f32) -> f32 {
-    let start = start.max(0.0);
-    let end = end.min(m.move_t_s);
-    let l = end - start;
+fn pa_move_integrate(m: &Segment, pa: f32, base: f32, s0: f32, l: f32, c: f32) -> f32 {
     if l <= 0.0 {
         return 0.0;
     }
@@ -201,11 +201,30 @@ fn pa_move_integrate(m: &Segment, pa: f32, base: f32, start: f32, end: f32, time
     let ha = m.half_accel;
     let v0 = m.start_v + pa * 2.0 * ha;
     // at u = 0: the position with pressure advance, and its rate
-    let b = base + pa * m.start_v + start * (v0 + ha * start);
-    let v = v0 + 2.0 * ha * start;
+    let b = base + pa * m.start_v + s0 * (v0 + ha * s0);
+    let v = v0 + 2.0 * ha * s0;
     let iext = l * (b + l * (0.5 * v + l * (1.0 / 3.0) * ha));
     let iu = l * l * (0.5 * b + l * ((1.0 / 3.0) * v + l * 0.25 * ha));
-    iu + (start - time_offset) * iext
+    iu + c * iext
+}
+
+/// Klipper's own form, from absolute times (feature pa-absolute-form, for comparing the cost).
+#[cfg(feature = "pa-absolute-form")]
+fn pa_move_integrate(m: &Segment, pa: f32, base: f32, s0: f32, l: f32, c: f32) -> f32 {
+    let (start, end, time_offset) = (s0, s0 + l, s0 - c);
+    let pa = if m.axes_r[1] != 0.0 { pa } else { 0.0 };
+    let base = base + pa * m.start_v;
+    let start_v = m.start_v + pa * 2.0 * m.half_accel;
+    let ha = m.half_accel;
+    let integrate = |b: f32, v: f32, a: f32, s: f32, e: f32| {
+        let (half_v, sixth_a) = (0.5 * v, (1.0 / 3.0) * a);
+        e * (b + e * (half_v + e * sixth_a)) - s * (b + s * (half_v + s * sixth_a))
+    };
+    let integrate_time = |b: f32, v: f32, a: f32, s: f32, e: f32| {
+        let (half_b, third_v, eighth_a) = (0.5 * b, (1.0 / 3.0) * v, 0.25 * a);
+        e * e * (half_b + e * (third_v + e * eighth_a)) - s * s * (half_b + s * (third_v + s * eighth_a))
+    };
+    integrate_time(base, start_v, ha, start, end) - time_offset * integrate(base, start_v, ha, start, end)
 }
 
 /// Segment `j` of the queue, or past the last one the trapq's tail sentinel: standing at the
@@ -233,27 +252,33 @@ fn seg_or_tail(tq: &TrapQ, j: usize) -> Segment {
 /// pa_range_integrate(): around `t` s into segment `i` (the tail at the queue's length), over +-hst.
 fn pa_range_integrate(tq: &TrapQ, i: usize, t: f32, pa: f32, hst: f32) -> f32 {
     let m = seg_or_tail(tq, i);
-    let mut start = t - hst;
-    let mut end = t + hst;
     let start_base = m.start_pos[0];
-    let mut res = pa_move_integrate(&m, pa, 0.0, start, t, start);
-    res -= pa_move_integrate(&m, pa, 0.0, t, end, end);
+    // this segment: the window's left half (from max(t - hst, 0)) and its right half (to t + hst)
+    let left = hst.min(t);
+    let mut res = pa_move_integrate(&m, pa, 0.0, t - left, left, hst - left);
+    let right = hst.min(m.move_t_s - t);
+    res -= pa_move_integrate(&m, pa, 0.0, t, right, -hst);
+    // the segments before: what of the window lies before this one's start
+    let mut back = hst - t;
     let mut p = i;
-    while start < 0.0 && p > 0 {
+    while back > 0.0 && p > 0 {
         p -= 1;
         let prev = seg_or_tail(tq, p);
-        start += prev.move_t_s;
+        let l = back.min(prev.move_t_s);
         let base = rel_mm(prev.start_pos[0] - start_base);
-        res += pa_move_integrate(&prev, pa, base, start, prev.move_t_s, start);
+        res += pa_move_integrate(&prev, pa, base, prev.move_t_s - l, l, back - l);
+        back -= prev.move_t_s;
     }
+    // the segments after: what of it lies past this one's end
+    let mut fwd = hst - (m.move_t_s - t);
     let mut n = i;
-    let mut cur = m;
-    while end > cur.move_t_s {
-        end -= cur.move_t_s;
+    while fwd > 0.0 {
         n += 1;
-        cur = seg_or_tail(tq, n);
-        let base = rel_mm(cur.start_pos[0] - start_base);
-        res -= pa_move_integrate(&cur, pa, base, 0.0, end, end);
+        let next = seg_or_tail(tq, n);
+        let l = fwd.min(next.move_t_s);
+        let base = rel_mm(next.start_pos[0] - start_base);
+        res -= pa_move_integrate(&next, pa, base, 0.0, l, -fwd);
+        fwd -= next.move_t_s;
     }
     res
 }
@@ -779,6 +804,41 @@ mod tests {
             for k in [10000, 12000, 14000] {
                 assert!(o[k].1.abs_diff(out[0][k].1) <= 180, "{} vs {}", o[k].1, out[0][k].1);
             }
+        }
+    }
+
+    /// A long extrusion at constant speed with pressure advance (a slicer's purge line: 4.8 s):
+    /// in its cruise the steps come evenly. Built from absolute float32 times, the smoothing
+    /// window's edges bent them by up to 41 us four seconds in.
+    #[test]
+    fn pressure_advance_stays_even_through_a_long_cruise() {
+        let map = ClockMap::nominal(180_000_000);
+        let mut tq = TrapQ::new();
+        let start = 3_000_000_000u64;
+        tq.append(&TrapMove {
+            print_time: start,
+            accel_t: 2.5 / 300.0,
+            cruise_t: 4.78,
+            decel_t: 2.5 / 300.0,
+            start_pos: [0, 0, 0],
+            axes_r: [1.0, 1.0, 0.0],
+            start_v: 0.0,
+            cruise_v: 2.5,
+            accel: 300.0,
+        });
+        let mut st = Stepper::new(Kin::Extruder { pa: 0.04, hst: 0.02 }, 33_500_000_000, 3200, map);
+        st.last_flush_time = start - 100_000_000;
+        let mut rec = Rec(Vec::new(), 0);
+        let mut flush = start;
+        while flush < start + 6_000_000_000 {
+            flush += 50_000_000;
+            st.generate(&tq, flush, &mut rec).unwrap();
+        }
+        // 2.5 mm/s at 3200 / 33.5 mm steps: 753773 ticks of 180 MHz a step
+        let even = 180_000_000.0 / (2.5 * 3200.0 / 33.5);
+        for w in rec.0[100..rec.0.len() - 100].windows(2) {
+            let d = (w[1].1 - w[0].1) as f64;
+            assert!((d - even).abs() < 360.0, "a step {:.1} us off", (d - even) / 180.0);
         }
     }
 }
