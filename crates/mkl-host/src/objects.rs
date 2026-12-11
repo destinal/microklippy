@@ -132,7 +132,8 @@ pub struct FilamentSensor {
     pub pullup: i32,
     pub invert: bool,
     pub oid: Option<u8>,
-    pub ack_count: u8,
+    pub ack_count: u32,
+    pub last_button: u32,
     pub last_state: Option<bool>,
     pub filament_present: bool,
     pub enabled: bool,
@@ -161,7 +162,8 @@ pub struct PrintStats {
     pub print_duration: f64,
     pub filament_used: f64,
     pub power_loss: i64,
-    pub z_pos: f64,
+    /// an int until the first Z move sets a float, as Creality's print_stats has it
+    pub z_pos: Value,
 }
 
 #[derive(Default)]
@@ -188,6 +190,8 @@ pub struct Objects {
     pub display_status: Option<DisplayStatus>,
     pub has_exclude_object: bool,
     pub recover_velocity: f64,
+    /// heaters' available_sensors: sensors in the order they were set up
+    pub sensor_order: Vec<String>,
     pub pause_command_sent: bool,
 }
 
@@ -262,6 +266,7 @@ impl Printer {
         };
         let adc = self.sensor_adc(&pin, &kind, min_temp, max_temp, AdcOwner::Sensor(idx))?;
         let _ = self.cfg.get(sec, "gcode_id");
+        self.obj.sensor_order.push(sec.to_string());
         self.obj.sensors.push(TempSensor {
             name: sec.to_string(),
             kind,
@@ -416,6 +421,7 @@ impl Printer {
         }
         let max_delta = self.cfg.get_f64(sec, "max_delta", Some(2.0))?;
         let _ = self.cfg.get(sec, "gcode_id");
+        self.obj.sensor_order.push(sec.to_string());
         self.obj.temp_fans.push(TempFan {
             name: sec.to_string(),
             sensor: kind,
@@ -527,15 +533,9 @@ impl Printer {
     pub fn load_multi_pin(&mut self, sec: &str) -> PResult<()> {
         let name = sec.split_whitespace().last().unwrap_or("").to_string();
         let pins = self.cfg.get_str(sec, "pins")?;
-        let mut list: Vec<String> = pins.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        // a chip name before the first pin applies to the others ("nozzle_mcu:PB5,PB2")
-        if let Some((chip, _)) = list.first().and_then(|p| p.split_once(':')).map(|(c, r)| (c.to_string(), r.to_string())) {
-            for p in list.iter_mut().skip(1) {
-                if !p.contains(':') {
-                    *p = format!("{chip}:{p}");
-                }
-            }
-        }
+        // each pin as written: one without a chip name is on the main MCU
+        // ("nozzle_mcu:PB5,PB2" is the nozzle board's PB5 and the main board's PB2)
+        let list: Vec<String> = pins.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         self.obj.multi_pins.push((name, list));
         Ok(())
     }
@@ -565,6 +565,7 @@ impl Printer {
             invert: p.invert,
             oid: None,
             ack_count: 0,
+            last_button: 0,
             last_state: None,
             filament_present: false,
             enabled: true,
@@ -582,7 +583,7 @@ impl Printer {
         Ok(())
     }
 
-    /// buttons_state: acknowledge, then the sensor's new state.
+    /// MCU_buttons.handle_buttons_state(): acknowledge the new states, then each one.
     pub fn handle_buttons_state(&mut self, board: BoardId, msg: &mkl_proto::Msg) {
         let oid = msg.int("oid") as u8;
         let Some(i) = self
@@ -593,22 +594,29 @@ impl Printer {
         else {
             return;
         };
-        let ack_count = msg.int("ack_count") as u8;
-        let state = msg.bytes("state").to_vec();
-        let mcu = self.obj.filament[i].mcu;
-        let last = self.obj.filament[i].ack_count;
-        let ack_diff = ack_count.wrapping_sub(last) as usize;
-        let new_count = state.len().saturating_sub(ack_diff);
-        let new_buttons = &state[new_count.min(state.len())..];
-        if new_buttons.is_empty() {
+        let ack_count = self.obj.filament[i].ack_count as i64;
+        let mut ack_diff = (ack_count - msg.int("ack_count")) & 0xff;
+        if ack_diff & 0x80 != 0 {
+            ack_diff -= 0x100;
+        }
+        let msg_ack_count = ack_count - ack_diff;
+        let buttons = msg.bytes("state").to_vec();
+        let new_count = msg_ack_count + buttons.len() as i64 - ack_count;
+        if new_count <= 0 {
             return;
         }
-        let nc = last.wrapping_add(new_buttons.len() as u8);
-        self.obj.filament[i].ack_count = nc;
-        let _ = self.send_text(mcu, &format!("buttons_ack oid={oid} count={}", new_buttons.len()));
-        for b in new_buttons.to_vec() {
-            let pressed = b & 1 != 0;
-            self.filament_note(i, pressed);
+        let new_buttons = buttons[buttons.len() - new_count as usize..].to_vec();
+        let mcu = self.obj.filament[i].mcu;
+        let _ = self.send_text(mcu, &format!("buttons_ack oid={oid} count={new_count}"));
+        self.obj.filament[i].ack_count = (ack_count + new_count) as u32;
+        for b in new_buttons {
+            // handle_button(): the inverted pins, then the callback on a change
+            let button = (b as u32) ^ (self.obj.filament[i].invert as u32);
+            let changed = button ^ self.obj.filament[i].last_button;
+            self.obj.filament[i].last_button = button;
+            if changed & 1 != 0 {
+                self.filament_note(i, button & 1 != 0);
+            }
         }
     }
 
@@ -859,7 +867,7 @@ impl Printer {
                 ];
                 if self.profile.creality {
                     items.push(("power_loss", Value::Int(s.power_loss)));
-                    items.push(("z_pos", Value::Float(s.z_pos)));
+                    items.push(("z_pos", if s.z_pos.is_undefined() { Value::Int(0) } else { s.z_pos.clone() }));
                 }
                 Value::dict(items)
             }),

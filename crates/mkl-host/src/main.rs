@@ -23,6 +23,7 @@ mod objects;
 mod port;
 mod printer;
 mod status;
+mod tmc_regs;
 mod toolhead;
 mod wirelog;
 
@@ -400,6 +401,8 @@ impl Printer {
                 let _ = self.send_text(m, "reset");
             } else if d.lookup_command("config_reset").is_ok() {
                 klog!("Attempting MCU '{name}' config_reset command");
+                // the board's shutdown reply is expected now
+                self.mcus[m].is_shutdown = true;
                 let _ = self.send_text(m, "emergency_stop");
                 self.pause(ms(15));
                 let _ = self.send_text(m, "config_reset");

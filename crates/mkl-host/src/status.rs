@@ -127,13 +127,15 @@ impl Printer {
             }
             "heaters" => return Some(self.heaters_status()),
             "motion_report" => {
-                let names: Vec<Value> = self.steppers.iter().map(|s| Value::from(s.name.as_str())).collect();
+                let mut names: Vec<String> = self.steppers.iter().map(|s| s.name.clone()).collect();
+                names.sort();
+                let names: Vec<Value> = names.into_iter().map(Value::from).collect();
                 return Some(dict(vec![
                     ("live_position", coord_pos(self.th.commanded_pos)),
                     ("live_velocity", Value::Float(0.)),
                     ("live_extruder_velocity", Value::Float(0.)),
                     ("steppers", Value::from(names)),
-                    ("trapq", Value::from(vec![Value::from("toolhead"), Value::from("extruder")])),
+                    ("trapq", Value::from(vec![Value::from("extruder"), Value::from("toolhead")])),
                 ]));
             }
             "system_stats" => {
@@ -157,6 +159,34 @@ impl Printer {
             }
             "query_endstops" => return Some(dict(vec![("last_query", dict(vec![]))])),
             "custom_macro" => return self.custom_macro_status(),
+            // until stage 3 ports them: the state of a printer that has not probed (as stock
+            // Klippy reports it then)
+            "probe" if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") => {
+                return Some(dict(vec![
+                    ("last_query", Value::Bool(false)),
+                    ("last_z_result", Value::Float(0.)),
+                    ("z_offset", Value::Float(0.)),
+                ]))
+            }
+            "manual_probe" if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") => {
+                return Some(dict(vec![
+                    ("is_active", Value::Bool(false)),
+                    ("z_position", Value::None),
+                    ("z_position_lower", Value::None),
+                    ("z_position_upper", Value::None),
+                ]))
+            }
+            "bed_mesh" if self.cfg.has_section("bed_mesh") => {
+                let empty = || Value::from(vec![Value::from(Vec::<Value>::new())]);
+                return Some(dict(vec![
+                    ("profile_name", Value::from("")),
+                    ("mesh_min", Value::from(vec![Value::Float(0.), Value::Float(0.)])),
+                    ("mesh_max", Value::from(vec![Value::Float(0.), Value::Float(0.)])),
+                    ("probed_matrix", empty()),
+                    ("mesh_matrix", empty()),
+                    ("profiles", dict(vec![])),
+                ]));
+            }
             "fan_feedback" if self.cr.fan_feedback.is_some() => return Some(self.fan_feedback_status()),
             _ => {}
         }
@@ -222,6 +252,13 @@ impl Printer {
         }
         for n in ["gcode_move", "toolhead", "motion_report", "system_stats", "query_endstops"] {
             v.push(n.into());
+        }
+        if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") {
+            v.push("probe".into());
+            v.push("manual_probe".into());
+        }
+        if self.cfg.has_section("bed_mesh") {
+            v.push("bed_mesh".into());
         }
         v
     }

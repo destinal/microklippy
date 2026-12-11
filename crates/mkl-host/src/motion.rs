@@ -790,14 +790,16 @@ impl MotionCore {
     /// MCU_pwm.set_pwm() of a fan (each of its pins): queue_digital_out at the print time.
     fn fan_pwm(&mut self, fan: usize, print_time: u64, value: f32) {
         let f = &self.fans[fan];
-        let b = &mut self.boards[f.s.board];
-        let Some(fmt) = &b.cmd_digital_out else { return };
-        let clock = b.print_map.clock(print_time);
         let v = if f.s.invert { 1.0 - value as f64 } else { value as f64 };
         let on = (v.clamp(0.0, 1.0) * f.s.pwm_max + 0.5) as i64;
-        let mut pins: Vec<(u8, Queue, u64)> = vec![(f.s.oid, f.s.queue, f.s.last_clock)];
+        let mut pins: Vec<(BoardId, u8, Queue, u64)> = vec![(f.s.board, f.s.oid, f.s.queue, f.s.last_clock)];
         pins.extend(f.s.more.iter().copied());
-        for (oid, queue, last) in pins {
+        let mut clocks = Vec::new();
+        for (board, oid, queue, last) in pins {
+            let b = &mut self.boards[board];
+            let clock = b.print_map.clock(print_time);
+            clocks.push(clock);
+            let Some(fmt) = &b.cmd_digital_out else { continue };
             if let Ok(data) = b.dict.encode(fmt, &[oid as i64, clock as i64, on]) {
                 let q = b.queue(queue);
                 b.link.send(q, Message::new(data, last, clock));
@@ -805,9 +807,9 @@ impl MotionCore {
             }
         }
         let f = &mut self.fans[fan];
-        f.s.last_clock = clock;
-        for m in f.s.more.iter_mut() {
-            m.2 = clock;
+        f.s.last_clock = clocks[0];
+        for (m, c) in f.s.more.iter_mut().zip(clocks.iter().skip(1)) {
+            m.3 = *c;
         }
     }
 

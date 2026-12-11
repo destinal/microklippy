@@ -1145,6 +1145,7 @@ impl Printer {
         let cycle = self.cfg.get_f64(sec, "pwm_cycle_time", Some(0.100))?;
         self.pwms[pwm].cycle_time = cycle;
         self.pwms[pwm].max_duration = 5.0; // MAX_HEAT_TIME
+        self.obj.sensor_order.push(sec.to_string());
         self.heaters.push(HeaterObj {
             name: sec.to_string(),
             adc,
@@ -1495,7 +1496,7 @@ impl Printer {
                     let rest_ticks = self.mcus[mcu].seconds_to_clock(0.002);
                     let m = &mut self.mcus[mcu];
                     m.config_cmds.push(format!("config_buttons oid={oid} button_count=1"));
-                    m.config_cmds.push(format!("buttons_add oid={oid} pos=0 pin={pin} pull_up={pullup}"));
+                    m.init_cmds.push(format!("buttons_add oid={oid} pos=0 pin={pin} pull_up={pullup}"));
                     m.init_cmds.push(format!(
                         "buttons_query oid={oid} clock={clock} rest_ticks={rest_ticks} retransmit_count=50 invert={}",
                         invert as i32
@@ -1719,7 +1720,7 @@ impl Printer {
     /// _handle_shutdown(): the board's reason, with Creality's keys in that profile.
     pub fn handle_mcu_shutdown(&mut self, board: BoardId, msg: &Msg) {
         let Some(mi) = self.mcus.iter().position(|x| x.board == board) else { return };
-        if self.mcus[mi].is_shutdown {
+        if self.mcus[mi].is_shutdown || self.kx.exit.is_some() {
             return;
         }
         self.mcus[mi].is_shutdown = true;
@@ -1799,6 +1800,11 @@ impl Printer {
 
     /// An error from the motion core (a lost board, a step compression error): shutdown.
     pub fn motion_error(&mut self, e: &str) {
+        if self.kx.exit.is_some() {
+            // the boards are being restarted or let go: a line closing is expected
+            klog!("while exiting: {e}");
+            return;
+        }
         if self.profile.creality && e.starts_with("Lost communication with MCU '") {
             let name = e.trim_start_matches("Lost communication with MCU '").split('\'').next().unwrap_or("");
             let key = match name {
@@ -1853,7 +1859,7 @@ impl Printer {
             let more = f
                 .more_pwms
                 .iter()
-                .map(|&q| (self.pwms[q].oid.unwrap_or(0), self.pwms[q].queue, self.pwms[q].last_clock))
+                .map(|&q| (self.mcus[self.pwms[q].mcu].board, self.pwms[q].oid.unwrap_or(0), self.pwms[q].queue, self.pwms[q].last_clock))
                 .collect();
             let setup = FanSetup {
                 board: m.board,

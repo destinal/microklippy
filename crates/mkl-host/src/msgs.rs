@@ -52,8 +52,8 @@ pub struct FanSetup {
     pub off_below: f32,
     pub kick_start: u64,
     pub last_clock: u64,
-    /// More pins switched together with the first (multi_pin): (oid, queue, last clock), same board.
-    pub more: Vec<(u8, Queue, u64)>,
+    /// More pins switched together with the first (multi_pin): (board, oid, queue, last clock).
+    pub more: Vec<(BoardId, u8, Queue, u64)>,
 }
 
 #[derive(Debug, Clone)]
