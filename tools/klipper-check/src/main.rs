@@ -595,6 +595,33 @@ fn report(cases: &[Case], run_one: impl Fn(&Case) -> Outcome) {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(LIMIT_US);
+        // KC_WORST=n: the n largest differences, each with the step's interval (how far the
+        // stepper moves in that time tells whether it was nearly still)
+        let worst: usize = std::env::var("KC_WORST").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        if worst > 0 && same_n {
+            let mut d: Vec<(u64, usize)> = o
+                .mine
+                .iter()
+                .zip(&o.klipper)
+                .enumerate()
+                .map(|(k, (a, b))| (a.1.abs_diff(b.1), k))
+                .collect();
+            d.sort_unstable_by(|a, b| b.cmp(a));
+            for &(dt, k) in d.iter().take(worst) {
+                let iv = |j: usize| o.klipper[j + 1].1.abs_diff(o.klipper[j].1);
+                let gap = match (k > 0, k + 1 < o.klipper.len()) {
+                    (true, true) => iv(k - 1).min(iv(k)),
+                    (true, false) => iv(k - 1),
+                    (false, _) => iv(k),
+                };
+                println!(
+                    "      step {k}: {:.3} us apart, {:.1} us from its neighbour: {:.5} of a step",
+                    dt as f64 * 1e6 / FREQ as f64,
+                    gap as f64 * 1e6 / FREQ as f64,
+                    dt as f64 / gap.max(1) as f64
+                );
+            }
+        }
         if !same_n || dirs > 0 || us > limit {
             bad += 1;
             // where they part
