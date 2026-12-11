@@ -1458,7 +1458,9 @@ impl Printer {
     fn pr_run_g28_z_inner(&mut self, accurate: bool) -> PResult<bool> {
         pl("RUN_G28_Z", &format!("Start run_G28_Z({})...", py_bool(accurate)));
         self.pr_enable_steps()?;
-        self.pr_get_mm_per_step(true);
+        // logged the first time only (once a session on the bench)
+        let first = self.pt().mm_per_step == 0.;
+        self.pr_get_mm_per_step(first);
         {
             let p = self.pt_mut();
             p.g29_cnt = 0;

@@ -71,6 +71,10 @@ impl Config {
                 continue;
             }
             if in_auto {
+                // the rest of configfile's AUTOSAVE_HEADER is not content
+                if line.starts_with("#*# DO NOT EDIT THIS BLOCK OR BELOW") || (auto.is_empty() && line.trim_end() == "#*#") {
+                    continue;
+                }
                 if let Some(rest) = line.strip_prefix("#*#") {
                     auto.push_str(rest.strip_prefix(' ').unwrap_or(rest));
                     auto.push('\n');
@@ -294,5 +298,13 @@ mod tests {
         assert_eq!(c.get("board_pins", "aliases"), Some("\nEXP1_1=PE8, EXP1_2=PE7,\nEXP1_3=PE9"));
         assert_eq!(c.get("stepper_x", "step_pin"), Some("PF13"));
         assert_eq!(c.get_f64("stepper_x", "position_endstop", None).unwrap(), 1.5);
+    }
+
+    #[test]
+    fn reads_the_block_save_config_writes() {
+        let text = "[bed_mesh]\nspeed: 150\n\n#*# <---------------------- SAVE_CONFIG ---------------------->\n#*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.\n#*#\n#*# [bed_mesh default]\n#*# version = 1\n#*# points =\n#*# \t  0.1, 0.2\n#*# \t  0.3, 0.4\n#*# x_count = 2\n";
+        let c = Config::parse(text, &mut |_| Err("no".into())).unwrap();
+        assert_eq!(c.get("bed_mesh default", "points"), Some("\n0.1, 0.2\n0.3, 0.4"));
+        assert_eq!(c.get("bed_mesh default", "x_count"), Some("2"));
     }
 }
