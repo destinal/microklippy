@@ -1,0 +1,679 @@
+# Modules, vendor profiles and the stock software stack
+
+Status: design, 2026-12-11. Nothing here is built yet; porting starts after
+phase 2 (motion) passes.
+
+## What this is for
+
+microklippy should be a host for every printer scribbler supports, where that
+is feasible, and it should replace the vendor's Klippy **in place**: the
+vendor's `printer.cfg`, the vendor's extra modules, the vendor's screen
+program, cloud services and Moonraker keep working unchanged, because they
+all talk to Klippy's API and Klippy's API is what microklippy offers. It runs
+on the printer's own Linux computer (beside Moonraker and the vendor's screen
+program, and in crearmbian images) and, where it fits, on an ESP32-P4.
+
+Three decisions shape the design:
+
+- **Modules** are Rust modules compiled in, with an object API that follows
+  Klippy's own: config sections, G-code commands, events, status objects, MCU
+  commands, webhooks endpoints, timers. A build includes the modules its
+  configuration needs. The API leaves room for a WASM plugin layer later.
+- **Vendor profiles** cover the vendors' changes to Klippy's core. A profile
+  per vendor and firmware switches core behaviours and API extras on; it is
+  chosen automatically from the printer's firmware. One core serves mainline
+  Klipper and each fork.
+- **Closed vendor modules** (compiled or obfuscated) are ported clean-room:
+  one job reads and writes a specification in its own words, another writes
+  the Rust module from the specification alone, and the result is checked
+  against the real module on scribbler's bench.
+
+The survey behind this (which Klipper each stock firmware runs, what the
+vendors changed, which modules they add and what their programs ask of
+Klippy) is summarised in "What the survey found" below.
+
+## 1. The object model
+
+Klippy is a set of *printer objects* wired together at start-up. microklippy
+keeps that shape, because vendor modules are written against it and the
+behaviour the screen programs see (start-up order, error texts, status
+fields) falls out of it.
+
+### 1.1 Start-up, as Klippy does it
+
+Klippy (`klippy.py`, `configfile.py`) reads `printer.cfg`, then:
+
+1. loads the core objects (`webhooks`, `gcode`, `gcode_move`, `pins`, `mcu`s,
+   `toolhead` with its kinematics, `heaters` on demand, ...);
+2. for every config section, loads the module named by its first word:
+   `[heater_bed]` loads `extras/heater_bed`, `[gcode_macro CLEAN]` calls
+   `extras/gcode_macro`'s prefix loader with the section `gcode_macro CLEAN`.
+   A module may `load_object` another (a probe loads `homing`), which loads it
+   once, by name;
+3. checks that every option of every section was read (unread options are an
+   error) and that nothing in the SAVE_CONFIG block conflicts;
+4. sends `klippy:mcu_identify` (each MCU connects and reads its data
+   dictionary), then `klippy:connect` (each MCU builds and sends its
+   configuration, other objects finish their set-up), then `klippy:ready`.
+
+microklippy does the same, in the same order. The order matters: OIDs are
+handed out in load order, and the configuration CRC the MCU reports depends on
+the exact command order, which phase 1 already reproduces.
+
+### 1.2 The registry
+
+```rust
+/// A printer object: one per loaded section (or core object).
+pub trait Object: 'static {
+    /// What other objects may ask of it: interfaces it provides.
+    fn provide<'a>(&'a self, req: &mut Provide<'a>) {}
+    /// Status for the API (objects/query and objects/subscribe); None if the
+    /// object has no status (Klippy: no get_status method).
+    fn status(&self, eventtime: Ticks, want: &FieldSet) -> Option<Status> { None }
+}
+
+pub struct Printer { /* registry, events, gcode, webhooks, reactor, mcus */ }
+impl Printer {
+    pub fn add_object(&self, name: &str, obj: Rc<dyn Object>);
+    pub fn lookup_object(&self, name: &str) -> Option<ObjRef>;
+    pub fn lookup_objects(&self, prefix: &str) -> Vec<(String, ObjRef)>;
+    pub async fn load_object(&self, section: &str) -> Result<ObjRef, ConfigError>;
+}
+```
+
+Klippy hands out Python objects and callers use whatever methods they find.
+In Rust, callers ask an object for an *interface*: `obj.get::<dyn Heater>()`,
+`obj.get::<dyn ProbeEndstop>()`, `obj.get::<dyn Toolhead>()`. `provide` fills
+in the interfaces an object implements (the shape of the standard library's
+provider API). The core defines the interfaces Klippy's own modules call on
+each other, named after Klippy's methods:
+
+| interface | Klippy methods it mirrors | provided by |
+|---|---|---|
+| `Toolhead` | `get_position`, `set_position`, `manual_move`, `move`, `dwell`, `wait_moves`, `get_last_move_time`, `register_lookahead_callback`, `get_kinematics`, `flush_step_generation` | toolhead |
+| `Kinematics` | `get_steppers`, `calc_position`, `set_position`, `home`, `check_move`, `get_status` | kinematics |
+| `Rail` / `Stepper` | `get_steppers`, `get_endstops`, `get_commanded_position`, `mcu_to_commanded_position`, `get_step_dist`, `setup_itersolve`, `set_trapq` | stepper |
+| `Endstop` | `add_stepper`, `get_steppers`, `home_start`, `home_wait`, `query_endstop` | mcu endstop, probe wrappers |
+| `ProbeEndstop` | `Endstop` plus `multi_probe_begin/end`, `probe_prepare`, `probe_finish`, `get_position_endstop` | probe, prtouch, ... |
+| `Heater` | `set_temp`, `get_temp`, `check_busy`, `get_max_power`, `alter_target`, `get_status` | heaters |
+| `Fan`, `OutputPin`, `Led` | `set_speed`, `set_pin`, `set_color` | fans, pins, leds |
+| `GcodeMoveState` | `get_status`, `reset_last_position`, `set_move_transform` | gcode_move |
+| `MoveTransform` | `get_position`, `move` | bed_mesh, skew, vendor transforms |
+| `Homing` | `HomingMove`, `Homing` state, `probing_move` | homing |
+| `SdCard` | `is_active`, `do_pause`, `do_resume`, `get_file_position`, `set_file_position` | virtual_sdcard |
+
+A vendor module that calls a method Klippy objects do not have (a vendor's
+own interface between two of its modules) defines its own trait in its crate.
+
+**Concurrency.** All printer objects live on the planning core, on one
+thread: `Rc`, and `RefCell` inside each object. A borrow is never held across
+an `.await` (Clippy's `await_holding_refcell_ref` is denied), which is the
+Rust form of Klippy's rule that state may change whenever a greenlet pauses.
+
+### 1.3 Modules and how a section finds its module
+
+```rust
+pub struct ModuleDef {
+    /// "heater_bed"; for prefix modules "gcode_macro" (matches "gcode_macro NAME").
+    pub name: &'static str,
+    pub prefix: bool,
+    pub load: fn(&mut LoadCx, &Section) -> LoadFuture,   // Klippy's load_config / load_config_prefix
+    /// MCU commands the module needs, checked against each MCU's dictionary at identify.
+    pub mcu_commands: &'static [&'static str],
+}
+```
+
+A build is a list of `ModuleDef`s (`&'static [ModuleDef]`, put together by the
+binary crate from the module crates' features: no global constructors, so it
+works without `std`). A section whose module the build lacks is an error that
+names the module and the feature that brings it in ("[prtouch_v2] needs the
+module prtouch_v2: build with --features creality/prtouch_v2"). The tool
+`mkl-select printer.cfg` reads a config and prints the features it needs.
+
+`LoadCx` gives a loading module what Klippy's `config` object gives: typed
+option getters with Klippy's defaults, limits and *error texts* (`getfloat`,
+`getint`, `getboolean`, `getchoice`, `getlist`, `getfloatlist`, `getsection`,
+`get_prefix_sections`), access to the `Printer`, and the active vendor profile.
+Unread options are reported exactly as Klippy reports them.
+
+### 1.4 Events
+
+Klippy's `register_event_handler(name, cb)` / `send_event(name, *args)`.
+Handlers may block (they run in a greenlet), and `send_event` returns each
+handler's result.
+
+```rust
+printer.on(Event::Ready, |p| async move { ... });          // core events, typed
+printer.on_named("prtouch:probe_done", |p, args: &Value| async move { ... }); // module events
+let results: Vec<Value> = printer.send_event(Event::HomingMoveBegin(hmove)).await;
+```
+
+The core events are an enum with typed payloads: `klippy:mcu_identify`,
+`klippy:connect`, `klippy:ready`, `klippy:shutdown`, `klippy:disconnect`,
+`klippy:firmware_restart`, `homing:home_rails_begin/end`,
+`homing:homing_move_begin/end`, `toolhead:set_position`,
+`toolhead:sync_print_time`, `toolhead:manual_move`, `gcode:request_restart`,
+`idle_timeout:printing/ready/idle`, `stepper_enable:motor_off`,
+`extruder:activate_extruder`, `virtual_sdcard:reset_file`,
+`print_stats:*`. Vendor events are strings with a `Value` payload, so a
+vendor module can send an event that another vendor module (or a later WASM
+plugin) listens for without the core knowing it.
+
+### 1.5 G-code commands
+
+```rust
+gcode.register_command("PRTOUCH_PROBE_ZOFFSET", handler, Ready::Required, "help text");
+gcode.register_mux_command("SET_HEATER_TEMPERATURE", "HEATER", "extruder", handler, "help");
+gcode.register_output_handler(cb);   // like Klippy's, for gcode/subscribe_output
+```
+
+Handlers are `async fn(&mut GcodeCommand) -> Result<(), CommandError>`.
+`GcodeCommand` is Klippy's `GCodeCommand`: `get`, `get_int`, `get_float` with
+`minval`/`maxval`/`above`/`below`, `get_command_parameters`, `get_raw_command_parameters`,
+`respond_info`, `respond_raw`, `ack`. Parsing (numbers, `*` checksums, `N`
+line numbers, `M117`-style raw text, the extended `NAME KEY=VALUE` form) and
+**every error message** are Klippy's, word for word: screen programs match
+them. Commands run one at a time under the G-code mutex, as in Klippy;
+`run_script_from_command` and `run_script` behave the same (a script from a
+command runs inline, a script from the API waits for the mutex).
+
+A vendor profile may change a core command (see 3.3): the profile picks the
+handler, the command stays registered by the core.
+
+### 1.6 Status objects
+
+`Object::status(eventtime, want)` returns the fields Klippy's `get_status`
+returns, as a small value tree (`Value`: null, bool, int, float, string,
+list, map). `want` is the set of fields a client asked for, so an object may
+skip work nobody reads (Klippy computes everything; the result is the same).
+
+The API layer implements `objects/list`, `objects/query` and
+`objects/subscribe` exactly as Klippy's `webhooks.py` does: a subscription is
+polled every 250 ms and only changed fields are sent. Float formatting in the
+JSON follows Python's `repr` (shortest round-trip), so clients that compare
+strings see the same text.
+
+### 1.7 Webhooks endpoints
+
+```rust
+webhooks.register_endpoint("info", handler);
+webhooks.register_mux_endpoint("pause_resume/pause", "...", "...", handler);
+```
+
+Handlers are `async fn(&mut WebRequest) -> Result<Value, WebError>`, with
+Klippy's `get_str`/`get_int`/`get_float`/`get_dict`, `send`,
+`get_client_connection` and the error shape Moonraker expects. The server
+side is Klippy's: a Unix socket (`-a PATH`), JSON messages ended by `0x03`,
+`id`/`method`/`params`, `response_template` for subscriptions,
+`register_remote_method` so a client can offer methods that macros call with
+`action_call_remote_method`. The core registers what Klippy's core does
+(`info`, `emergency_stop`, `register_remote_method`, `list_endpoints`,
+`gcode/help`, `gcode/script`, `gcode/restart`, `gcode/firmware_restart`,
+`gcode/subscribe_output`, `objects/list`, `objects/query`,
+`objects/subscribe`); modules register theirs (`query_endstops/status`,
+`pause_resume/*`, `motion_report/dump_*`, ...). A profile adds the vendor's
+extras (3.3).
+
+On the ESP32-P4 the same endpoints are served over a socket on the network
+and, later, behind a small Moonraker-compatible front (phase 4 of the plan).
+
+### 1.8 The reactor: timers, pauses, completions
+
+Klippy's reactor runs greenlets: any handler may `pause()` and every timer
+keeps running meanwhile. Rust's `async` is the same thing made explicit, so
+the planning core runs a **single-threaded executor** with a timer queue:
+
+```rust
+let t = reactor.register_timer(|now| async move { ...; Some(now + PERIOD) }, first_wake);
+reactor.update_timer(t, when);
+reactor.pause_until(when).await;           // reactor.pause
+let c = reactor.completion(); c.complete(v); let v = c.wait(timeout).await;
+reactor.register_callback(cb);             // run soon, from any context
+```
+
+Time is microklippy's `Ticks` (u64 nanoseconds of the host clock) and
+`PrintTime` (u64 ticks of print time) from `mkl-time`; modules convert to
+seconds only where Klippy shows seconds to the user. The executor is ours
+(a few hundred lines, `no_std` + `alloc`): it runs on the planning thread on
+Linux and as the planning task on the P4. No `tokio` in the core.
+
+### 1.9 MCU commands and responses
+
+Every `[mcu NAME]` is an `McuHandle` with Klippy's MCU object API:
+
+```rust
+let oid = mcu.create_oid();
+mcu.register_config_callback(|cx| async move { cx.add_config_cmd("config_hx711s oid=%d ...") });
+mcu.add_config_cmd(cmd, ConfigPhase::Init /* or Config, OnRestart */);
+let cq = mcu.alloc_command_queue();
+let cmd = mcu.lookup_command("hx711s_start oid=%c ...", Some(cq))?;   // fails at identify if missing
+cmd.send(&[oid, ...], min_clock, req_clock);
+let q = mcu.lookup_query_command("query_x oid=%c", "x_state oid=%c v=%i", Some(oid))?;
+let reply = q.send(&[oid]).await?;
+mcu.register_response("hx711s_data", Some(oid), handler);    // runs on the planning core
+mcu.seconds_to_clock(s); mcu.print_time_to_clock(pt); mcu.estimated_print_time(eventtime);
+mcu.get_constant("ADC_MAX")?;
+```
+
+The board lines belong to the motion core (phase 1): commands go to it on its
+input queue, with the queue, `min_clock` and `req_clock` Klippy would give
+them, and responses come back on the answer queue, routed by name and OID to
+the handler that registered them. Only two kinds of handlers run *in* the
+motion core, because they cannot wait for the planning core: the trigger
+dispatch of homing (`trsync_state`), already there, and step generation. A
+module that needs a fast reaction to a board's message (a probe that stops
+the steppers on a load-cell threshold) does it the way Klippy does: the MCU
+reports through a `trsync`, and the motion core dispatches it.
+
+Pins go through `pins.setup_pin(kind, params)` exactly as in Klippy
+(`endstop`, `digital_out`, `pwm`, `adc`), with `[board_pins]` aliases and
+`duplicate_pin_override`.
+
+At identify, every command a loaded module declared (`ModuleDef::mcu_commands`
+plus each `lookup_command`) is checked against that MCU's data dictionary,
+and a missing one stops start-up with Klippy's own message. This is how a
+vendor module that needs vendor MCU firmware fails cleanly on a board that
+lacks it.
+
+### 1.10 What stays outside modules
+
+- The motion core (board lines, clock sync, trapezoid queue, itersolve,
+  step compression, trsync dispatch): phase 1 and 2 crates, not modules.
+  Kinematics are modules on the planning side (config, limits, homing) with a
+  `no_std` step-solver half that runs in the motion core.
+- `configfile` (reading, includes, SAVE_CONFIG writing byte-compatible with
+  Klippy, so the file a vendor self-check saves looks the same), the G-code
+  parser, webhooks transport, the reactor.
+
+## 2. Crates
+
+| crate | what | no_std |
+|---|---|---|
+| `mkl-proto`, `mkl-time`, `mkl-link`, `mkl-motion`, `mkl-config` | phase 1 and 2: protocol, time, board lines, motion core, printer.cfg | yes (alloc) |
+| `mkl-core` | `Printer`, registry, `Object`/`ModuleDef`, events, G-code dispatcher and parser, `Value`/status, webhooks routing (transport-free), the reactor executor, `McuHandle`, pins, configfile access with Klippy's getters and errors | yes (alloc) |
+| `mkl-modules` | ports of Klippy's core objects and upstream `extras/` (toolhead, kinematics' planning half, homing, heaters, fans, probe, bed_mesh, gcode_macro, virtual_sdcard, print_stats, idle_timeout, pause_resume, ...), one Cargo feature per module | yes (alloc), except file-backed ones behind a `fs` trait |
+| `mkl-jinja` | the template engine `gcode_macro` needs (Jinja2 as Klipper uses it, with Python's string and number methods); a thin layer over an existing Rust Jinja engine if it fits `no_std`, our own subset otherwise | yes (alloc) |
+| `mkl-profile` | `Profile` (what a vendor profile can switch, 3.2), detection (3.1), the mainline profile | yes |
+| `mkl-vendor-creality`, `mkl-vendor-sovol`, `mkl-vendor-snapmaker`, `mkl-vendor-flashforge` | each vendor's profiles and modules, one feature per module | yes (alloc), unless a module needs files |
+| `mkl-api` | the Klippy API server: Unix socket on Linux, TCP on the P4; later the Moonraker-compatible front for the P4 | std / no_std halves |
+| `mkl-host` | the Linux program: threads for the two cores, serial and CAN lines, files, the `klippy.py`-compatible command line | std |
+| `mkl-esp32p4` | later: the P4 firmware (two tasks, UART/USB/CAN lines, flash file system) | no_std |
+
+Rules:
+
+- `mkl-core` and module crates never touch `std`: files (`virtual_sdcard`,
+  `save_variables`, SAVE_CONFIG, vendor state files) go through a small `Fs`
+  trait the host supplies; on the P4 it maps to its flash file system.
+- Module code may use `f64`. Klippy computes in double precision, and the
+  numbers users see (probe results, mesh values, Z offsets written to
+  `printer.cfg`) must match. On the P4 that is software floating point on the
+  planning core, which is fine for code that runs a few times per command;
+  anything per-step stays in the motion core's integer/f32 paths.
+- Targets for the Linux program: `armv7-unknown-linux-gnueabihf` (the
+  Allwinner T113 printers, Sovol's H616 as `aarch64`) is an ordinary Rust
+  target; the Ingenic X2000E printers (the K1 family, the Nebula Pad, the
+  Creator 5) are 32-bit little-endian MIPS, which Rust supports only as a
+  tier 3 target (`mipsel-unknown-linux-gnu`/`-musl`): built with a pinned
+  nightly and `-Z build-std`, statically linked, so it does not depend on the
+  vendor's C library.
+- A module that needs heavy maths off the planning core (resonance analysis,
+  long least-squares fits) gets a `Worker` handle: a thread on Linux, a
+  low-priority task on the P4 (where it may simply be left out of the build).
+
+## 3. Vendor profiles
+
+The survey found every vendor changes Klippy's core as well as adding
+modules: Creality changes toolhead, gcode, mcu, homing, heaters, webhooks
+and more on every firmware line. Core changes cannot be modules, because they
+change what core objects do. A **profile** is the switchboard for them.
+
+### 3.1 How a profile is chosen
+
+In this order, the first that answers wins:
+
+1. `--profile ID` on the command line (for tests and for the bench).
+2. The profile file microklippy's installer writes into microklippy's own
+   state folder when it replaces the vendor's Klippy. The installer
+   fingerprints the Klippy it replaces: the hashes of its `klippy/` files
+   (the same method as the survey's base finder: which upstream commit it
+   came from, which files differ, which vendor files are present, which
+   compiled modules and their sizes) and the firmware's version file. The
+   fingerprint maps to a profile ID through a table in `mkl-profile`.
+3. At every start, the firmware's version file is read again (an OTA update
+   may have changed the firmware under microklippy). If it moved to a version
+   no profile knows, microklippy uses the nearest older profile of the same
+   line and says so in its log and in `info`'s `state_message`.
+4. With no installer record (a crearmbian image, a desktop bench):
+   fingerprints of `printer.cfg` (vendor sections such as `[prtouch_v2]`,
+   `[box]`, `[motor_control]`) and of the MCUs' data dictionaries (vendor
+   commands, version strings) pick the vendor line.
+5. Otherwise the mainline profile.
+
+`printer.cfg` is never changed to choose a profile.
+
+### 3.2 What a profile can switch
+
+```rust
+pub struct Profile {
+    pub id: &'static str,                 // "creality-k1/1.3.3"
+    pub base: KlipperBase,                // upstream commit the vendor forked from
+    pub behaviour: Behaviour,             // core switches, below
+    pub endpoints: &'static [EndpointDef],// extra webhooks endpoints
+    pub status_extras: &'static [StatusExtra], // extra fields on core status objects
+    pub commands: &'static [CommandOverride],  // core G-code commands added or changed
+    pub defaults: &'static [OptionDefault],    // config defaults that differ from mainline
+    pub messages: &'static [MessageOverride],  // texts and error codes the vendor's programs match
+    pub info: InfoOverride,               // `info` fields (software_version, app, ...)
+    pub paths: Paths,                     // log, socket, gcode and state file locations
+}
+```
+
+- **Base behaviour.** Klippy itself changed between v0.10 and v0.14 in ways
+  clients see (status fields, option names, error texts, homing details). The
+  profile's `base` picks which version's behaviour the core shows; the core
+  implements the current mainline and keeps switches for the differences
+  vendors' bases need. The survey's bases span v0.11 to v0.13, plus Kalico.
+- **Core switches** (`Behaviour`): flags and small enums for each vendor
+  change to a core object that the survey found, each named after what it
+  does (examples from the survey: "G28 hands Z homing to the probe object"
+  on Creality, "out-of-range step sequences are folded back instead of
+  failing" on the Nebula Pad, "the multi-MCU trsync timeout is four times
+  mainline's" on the Creator 5). A switch's code lives in
+  the core object it changes, guarded by the flag, with a comment naming the
+  profile(s) that set it. A vendor change too big for a flag (a different
+  `virtual_sdcard`) becomes a vendor module that *replaces* the core one for
+  that profile: the profile lists which core modules it replaces.
+- **API extras:** endpoints, status fields on core objects, `info` fields,
+  G-code commands the vendor added to core objects.
+- **Defaults and texts:** config defaults, messages and error codes.
+
+### 3.3 The first profile: `creality-k1`
+
+For the K1, K1C, K1 Max and K1 SE on firmware 1.3.x (pristine reference:
+1.3.3.46). The survey found the same patch set, nearly file for file, on the
+Nebula Pad printers (KE, CR-10 SE, Ender-3 V3 SE kit) and, on Python 3.9, on
+the Hi, Ender-3 V4 and SPARKX i7: `creality-k1` is the first of a
+`creality-v011` family of profiles that share most switches.
+
+- **Identity:** `/etc/ota_info` (`ota_board_name=CR4CU220812S11`,
+  `ota_version=1.3.x`), the model from the vendor's start script's choice of
+  config folder, `[prtouch_v2]` in `printer.cfg`, Creality MCU builds in the
+  dictionaries.
+- **Base:** upstream v0.11.0-41 (December 2022). Core behaviour as of that
+  commit wherever a client can see the difference.
+- **Errors as JSON:** almost every error text becomes
+  `{"code":"keyNNN","msg":"...","values":[...]}`, including `state_message`
+  after config errors and shutdowns (Klippy's restart hint appended). The
+  screen shows the key; master-server parses the object. The profile holds the
+  key table (from Creality's GPL Python: it is open code) and the core's error
+  sites report a key, not a text, so the mainline profile renders the
+  upstream text and this one the JSON.
+- **Homing hand-over:** with a `[prtouch_v2]` section, `G28` homes X and Y one
+  at a time and hands Z to the probe object's own Z homing; probing hands each
+  point to the probe's own routine and travels between mesh points through
+  it (no lift). `STEPPER_Z_SENEORLESS` (the vendor's spelling) and the
+  corexy sensorless-Z helper.
+- **Heaters:** the watermark control variant for 20-120 C bed targets, PID
+  settle limits widened, the bed target capped below `max_temp`, heaters off
+  before a verify_heater shutdown, `breakheater` endpoint, status fields
+  `extruder_temperature_wait` / `bed_temperature_wait`.
+- **configfile:** `CXSAVE_CONFIG` (writes the SAVE_CONFIG block without a
+  restart); live re-creation of a module (`input_shaper` after calibration).
+- **toolhead / gcode_move:** `square_corner_max_velocity`; `SET_POSITION`;
+  the power-loss restore of G-code state; status adds `absolute_coord`,
+  `absolute_extrude`; 1.3.3.46's Qmode acceleration cap.
+- **Replaced core modules:** `virtual_sdcard` (layer counting, first-layer
+  pause, power-loss state, print history, timelapse hook, metadata),
+  `print_stats`, `pause_resume` (with `cancel_continue_print`,
+  `check_continue_print_state`, `set_print_first_layer`,
+  `getBootLoaderVersion`), `bed_mesh` (save/restore/enable/disable/output;
+  1.3.3.46 `get_mesh`/`update_mesh`), the resonance path (`adxl345`,
+  `shaper_calibrate` through the vendor's native PSD helper, endpoint
+  `getAdxl345Status`, `UPDATE_INPUT_SHAPER`).
+- **Endpoints:** `breakheater`, `pause_resume/*`, `getBootLoaderVersion`,
+  `getAdxl345Status`, `get_cx_fan_status`; 1.3.3.46: `shakehands`,
+  `get_mesh`, `update_mesh`.
+- **Status extras** master-server reads: `virtual_sdcard.layer`,
+  `layer_count`, `first_layer_stop`, `run_dis`; `print_stats.power_loss`,
+  `z_pos`; `fan_feedback.fan0_speed`/`fan1_speed`; the heaters' wait flags.
+- **File contract** with master-server, in
+  `/usr/data/creality/userdata/config/`: `z_pos.json` (written from the move
+  path when Z moves more than 5 mm), `temperature_info.json`,
+  `print_file_name.json`, `gcode_layer.json`, `print_history.json`,
+  `exclude_object_info.json`, `pipe.json` (event reports); it reads
+  `user_print_refer.json`. These are `Fs` writes from the planning core, never
+  from the motion core.
+- **Paths and start-up:** socket `/tmp/klippy_uds`, log
+  `/usr/data/printer_data/logs/klippy.log`, the host MCU at
+  `/tmp/klipper_host_mcu`; `nice` levels as the vendor sets them.
+- **Texts master-server parses** from G-code output ("// probe at",
+  "PID parameters:", "Probing mesh point", "Done printing file", ...): these
+  are upstream texts, kept word for word in every profile anyway.
+
+No switch changes what is sent to the MCUs or when: the K1's MCU-side
+changes are logging and priorities only. (Not so for every Creality line:
+the Nebula firmware folds out-of-range step sequences back instead of
+stopping, and the SPARKX i7 filters steps and throttles on a new MCU query;
+those become switches in their own profiles.)
+
+## 4. Closed vendor modules: the clean-room process
+
+Most vendor modules are readable Python under the GPL: they are ported like
+upstream Klippy code, by reading them, and keep their copyright notice.
+Modules shipped only compiled (`.so` built from C or Cython, `.pyc` without
+source) or obfuscated are not ported from their code. The process is the one
+scribbler used for its simulated TJC panel.
+
+### 4.1 Who does what
+
+| role | sees | writes | never |
+|---|---|---|---|
+| **Reader** (one job per module) | the compiled module (disassembly or decompilation where needed), its strings and symbols, the vendor's open Python around it, the stock `printer.cfg`, the vendor's MCU data dictionaries, and the module's behaviour in a scribbler printer running the stock firmware (wire captures, G-code replies, status, files it writes) | the specification, in its own words | puts code, pseudo-code transcribed from the decompiled code, or copied tables or constants into the specification |
+| **Writer** (a separate job) | the specification, upstream Klipper, microklippy, the MCU data dictionaries (they are the interface) | the Rust module and its tests | looks at the compiled module, the decompiled output or the reader's working notes |
+| **Verifier** (either job, or a third) | both printers on scribbler's bench | the comparison report | changes the module or the specification itself: differences go back as questions |
+
+Numbers the module's *interface* exposes (option names and defaults, G-code
+parameters, MCU command names and formats, status field names, messages the
+user sees) belong in the specification: they are what a compatible module
+must accept and produce. Numbers *inside* the algorithm (filter
+coefficients, thresholds, tables) are described by what they do and how they
+were measured on the bench ("the threshold is the noise level measured over
+the first samples, times a factor; on the bench the factor came out near 3");
+where the exact value matters for identical results, the reader measures it
+from behaviour and says so.
+
+### 4.2 Where things live
+
+- Reader's working notes and decompiled output: the reading job's own work
+  folder on the bench machine, never in a repository.
+- Specifications: in a private `mkl-specs/<vendor>/<module>/SPEC.md` folder
+  on the bench machine while they are being written, each with the parts the TJC specification
+  had: how to read it; the interface (config, G-code, MCU commands, events,
+  status, files); the behaviour, step by step, in words; a test plan; what
+  is still open; how sure each part is; and dated addenda answering the
+  writer's questions, which win over the earlier parts. When the module is
+  verified, the specification moves into this repository under
+  `docs/specs/<vendor>/<module>.md` (it holds no vendor code, so it can be
+  public) and the module's source names it.
+- The Rust module: `crates/mkl-vendor-<vendor>/src/<module>.rs`.
+- Bench recipes and comparison results: `docs/specs/<vendor>/<module>-verify.md`.
+
+### 4.3 Verifying on scribbler's bench
+
+The same scribbler printer (stock firmware, emulated or simulated boards)
+runs twice per scenario:
+
+1. **Reference:** the stock firmware's own Klippy, with the closed module.
+   scribbler's logic analyzer records every board's line (decoded with the
+   board's dictionary); Moonraker or the Klippy socket records G-code replies
+   and status; the files the module writes are kept.
+2. **microklippy:** the same printer with microklippy in Klippy's place
+   (installed into the emulated printer's file system the way the real
+   installer will do it, so the vendor's screen program and Moonraker talk to
+   it), or, earlier in the work, with the boards alone through
+   `scribbler board` and microklippy on the desktop.
+
+Each scenario is a script of G-code and API calls (a probe at one point, a
+full Z-offset calibration, a bed mesh, a print start, an error such as a
+probe that never triggers). The comparison, extending
+`tools/compare_wirelogs.py`, checks: the configuration commands and CRC; the
+module's MCU commands in order, with their parameters, and timing within the
+tolerance the specification gives; G-code replies and errors, word for word;
+status fields; files written; and the end result (the Z offset or mesh
+values, which must agree within the spread the reference itself shows over
+repeated runs, since simulated sensors add noise). A scenario passes when
+every check passes; a difference is a question for the reader, answered in
+an addendum.
+
+## 5. WASM, later
+
+Modules are compiled in. A WASM layer would let a module be added to a
+running printer without rebuilding microklippy: a community module, or a
+module the owner wants to try on one printer.
+
+**What it would expose:** the module API of section 1, as a component-model
+interface (WIT), the guest written in any language that compiles to it:
+
+- imports: config getters for the plugin's own section(s); `register-command`
+  and `register-mux-command`, `respond-info`, `run-script`; events (subscribe,
+  send a module event); timers and `pause`; status of other objects
+  (read-only, as `objects/query` gives it); MCU commands through
+  `lookup-command`, `lookup-query-command` and `register-response` on the MCUs
+  the section names; `register-endpoint`; a key-value store for the module's
+  own saved state (no general file access); the log;
+- exports: `load(section)`, the callbacks (command, event, timer, response,
+  endpoint), and `get-status(fields)`.
+
+Asynchrony is the host's: a guest call returns quickly, and waiting is a
+callback (a timer, a response, a completion), until component-model async is
+mature enough to map guest futures onto the reactor directly.
+
+**What limits it:**
+
+- No access to the motion core: no kinematics, step generation or trsync
+  dispatch in WASM. A plugin may move the toolhead only through `run-script`
+  or a `Toolhead`-like import that queues moves (manual moves, homing moves),
+  never per-step code.
+- No `provide`: a plugin cannot implement core interfaces such as `Heater`
+  or `ProbeEndstop` in the first version (a WASM probe would sit in homing's
+  hot path); later, selected interfaces could be exported through WIT.
+- A time budget per call (fuel), and a memory cap per plugin, so a plugin
+  cannot stall the planning core: on the P4 a call that runs over a few
+  milliseconds is cut off and the printer shuts down as on any other module
+  error.
+- Speed: on Linux a JIT (wasmtime) makes plugins nearly native. On the P4
+  only an interpreter (wasmi) fits, 10 to 50 times slower than native, and
+  `f64` in WASM is software floating point there: fine for macros and
+  event-driven logic, not for signal processing.
+- Licence: a plugin that is a port of vendor code is still a port; WASM does
+  not change the clean-room rule.
+
+Nothing in section 1 needs to change for this: the module API already goes
+through `Printer`, handles and async callbacks, never through shared
+pointers into the core, so a WASM shim is one more caller of the same API.
+
+## 6. The K1C pilot
+
+The K1C has four MCUs (the main board, the nozzle board and the bed's
+"leveling" board on 230400-baud serial lines, and Klipper's Linux host MCU
+for the I2C EEPROM), CoreXY with sensorless X/Y homing on TMC2209s, and a
+strain-gauge nozzle probe. Its stock stack has no Moonraker: Creality's
+`master-server` is Klippy's only client, on `/tmp/klippy_uds`, and the
+screen, LAN and cloud programs go through it.
+
+### 6.1 What phase 2 must have delivered first
+
+CoreXY, the extruder trapq, several MCUs on one print time (four, one of them
+the Linux host MCU), TMC2209 over UART, input shaping (the K1C's
+SAVE_CONFIG block carries shaper settings), pressure advance; and one
+motion-core addition this pilot needs: **resynchronising a stepper after the
+MCU moved it by itself** (see prtouch below).
+
+### 6.2 Modules, in order
+
+| stage | modules | origin | kind |
+|---|---|---|---|
+| 1. boots and idles | the core objects (`toolhead`, `gcode`, `gcode_move`, `webhooks`, `configfile`, `pins`, four `mcu`s, `corexy`, `extruder`, `stepper`); `heaters`, `heater_bed`, `verify_heater`, `thermistor`, `adc_temperature`, `temperature_sensor`, `temperature_mcu`; `fan`, `heater_fan`, `output_pin`, `multi_pin`, `static_digital_output`; `idle_timeout`, `statistics`, `gcode_macro` (with `mkl-jinja`), `delayed_gcode`, `filament_switch_sensor`; profile `creality-k1` (JSON errors, watermark, `breakheater`) | upstream, several with profile switches | open |
+| | `custom_macro`, `fan_feedback`, `bl24c16f` (host MCU I2C) | Creality | open |
+| 2. homes | `homing` (the profile's hand-over), `tmc2209`/`tmc_uart`/`tmc` (virtual endstops), `force_move`, `homing_override`, `query_endstops` | upstream, profile switches | open |
+| 3. probes | `probe`, **`prtouch_v2`** (the loader) **with the prtouch v1 behaviour** the K1C config selects, `bed_mesh` (vendor commands), `manual_probe` | Creality / upstream | **prtouch: closed** (clean-room) |
+| 4. prints, with the screen | `virtual_sdcard` (Creality's), `print_stats`, `pause_resume`, `exclude_object`, `gcode_arcs`, `display_status`, the G-code metadata reader (Rust, in place of the vendor's Python subprocess), the event reports (`pipe.json`), the file contract, `CXSAVE_CONFIG`, endpoints | Creality, upstream | open |
+| 5. self-check | `adxl345` (on the nozzle board), `resonance_tester`, `shaper_calibrate` (in Rust, or through the vendor's native PSD helper as stock does), `input_shaper` with live reload, `PID_CALIBRATE` | upstream, Creality changes | open |
+
+Done means: the K1C in scribbler, with microklippy in Klippy's place inside
+the emulated printer, does the screen's first-start self-check (heating,
+nozzle cleaning, Z offset, mesh, shaper), a print started from the screen and
+one sent over Creality's LAN protocol, a pause, resume and cancel, and a
+power-loss resume; and every scenario of section 4.3 compares equal with the
+stock Klippy.
+
+### 6.3 The showcase: prtouch
+
+The K1C's `[prtouch_v2]` section loads Creality's small open loader, which
+picks one of two compiled implementations by `pr_version`: the K1C, K1 and
+K1 SE use version 1, the K1 Max version 2. Both speak the same MCU commands
+(present in all three of the K1's MCU dictionaries) and offer the same probe
+interface; version 2 adds per-point thresholds and a mesh correction. The
+pilot ports version 1 and specifies version 2 alongside it, since the reader
+sees both and the K1 Max is the next printer.
+
+What makes it the showcase:
+
+- **It moves Z itself.** For a touch, the host sets up the main MCU to step
+  Z on its own (a step count, a period, an acceleration ramp, a return), the
+  bed board samples four load cells, and the trigger travels from the bed
+  board to the main board over a wire between them. None of it goes through
+  the step queue or a trsync. Afterwards the host reads back steps and
+  pressure buffers and works out the touch height. microklippy must
+  therefore let a module own a stepper for a while: flush the step queue,
+  hand the stepper to the module, then resynchronise the stepper's position
+  from the MCU and the toolhead's position from the module's result. This is
+  the motion-core hook named in 6.1, and the first time a module touches the
+  motion core's state, so it is designed with care: a `Toolhead::lend_stepper`
+  call that the planning core makes and the motion core obeys between moves.
+- **It owns Z homing and probing** through the homing hand-over of the
+  profile (3.3), so it exercises `ProbeEndstop` plus Creality's extra
+  calls (Z homing, point probing, travel between points, mesh post-processing,
+  nozzle cleaning, temperature set-up).
+- **Its numbers are user-visible:** the Z offset and the mesh are saved to
+  `printer.cfg` and shown on the screen, so verification compares results
+  across repeated runs, not only commands.
+
+The reader job writes `mkl-specs/creality/prtouch/SPEC.md` covering:
+configuration options (including the per-point hold options the K1C config
+sets, and how version 1 treats them, which strings alone do not show), G-code
+commands (`SAFE_MOVE_Z`, `NOZZLE_CLEAR`, `PRTOUCH_READY`, `SELF_CHECK_PRTOUCH`,
+`ACCURATE_HOME_Z`, `CHECK_BED_MESH`, ...), the MCU command sequences of a
+touch, a wipe and a self-check (with timing), how the touch height is worked
+out from steps and pressures (described in words, the constants measured on
+the bench), error cases and their keys, and its use of threads (an optional
+debug sender, or more). The writer job writes
+`crates/mkl-vendor-creality/src/prtouch.rs`. The verification scenarios:
+`G28`, `G28 Z` alone, `SAFE_MOVE_Z`, `NOZZLE_CLEAR`, a single probe, a 5 x 5
+mesh, the screen's Z-offset calibration, a touch that never triggers, a bed
+board that does not answer.
+
+## 7. What the survey found
+
+The full survey is kept with the bench notes; in short:
+
+| printers | Klipper base | Python | closed modules in use | grade | ESP32-P4 |
+|---|---|---|---|---|---|
+| generic Klipper (CB1 image) | v0.12.0-125, unchanged | 3.9 | none | the baseline | yes |
+| Sovol SV08 | v0.12.0-40, 13 files changed | 3.9 | none (3 small open modules) | supportable, easy | the motion side, not the stock stack |
+| K1, K1C, K1 SE, K1 Max (1.3.x) | v0.11.0-41, ~60 files changed | 3.8 | prtouch v1 (K1, K1C, K1 SE) or v2 (K1 Max) | supportable, edge cases | no (stock stack) |
+| KE, CR-10 SE, Ender-3 V3 SE kit (Nebula Pad) | v0.11.0-41, ~70 files changed | 3.8 | prtouch v2 (Nebula build), z_compensate | supportable | no |
+| Ender-3 V4, Hi | v0.11.0-41, ~66 files changed | 3.9 | prtouch v3; Hi also closed-loop X/Y motor control and the RS-485 transport | V4 supportable; Hi edge case | no |
+| SPARKX i7, i8 on the i7 board | v0.11.0-41, ~69 files, MCU traffic changed | 3.9 | prtouch v3, RS-485/CAN transport, racks | edge case | no |
+| K2, K2 Pro | v0.11.0-41, ~71 files | 3.9 + Cython | the motion planner itself, the RS-485 stack, CFS, motors, prtouch v3 | edge case | no |
+| Creator 5, Creator 5 Pro (stock) | v0.12.0-256, 30 files, timing changed | 3.8 | none (a changed C helper, open) | supportable with a profile | no |
+| Creator 5 / Pro on OpenCreator from Scratch | Kalico (hard fork) | 3.13 | none | supportable as a Kalico profile | no |
+| Snapmaker U1 | v0.12.0-262, 55 files, MCU command formats changed | 3.11 | 2 (one analysis module, one separate program) | demanding | no |
+| K3; K1C / K1 Max on the CFS-C firmware; SPARKX i8 own board | v0.11 (K3), v0.12 (CFS-C, .pyc only), v0.13 (i8 own) | 3.8-3.9 | many | not supportable now | no |
+
+Three conclusions shape this design: every vendor changes the core, so
+profiles are needed from the first printer; every stock stack has exactly one
+privileged client of Klippy's socket (Creality's master-server, FlashForge's
+screen program), which defines the compatibility surface far more narrowly
+than "all of Moonraker"; and the stock stacks all need the printer's own Linux
+computer, so the ESP32-P4 is for printers whose software is mainline-like.
