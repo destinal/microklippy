@@ -6,6 +6,7 @@ members = [
     "crates/mkl-link",
     "crates/mkl-motion",
     "crates/mkl-config",
+    "crates/mkl-jinja",
     "crates/mkl-host",
 ]
 

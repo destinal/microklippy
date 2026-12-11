@@ -1,0 +1,9 @@
+[package]
+name = "mkl-jinja"
+description = "The Jinja2 subset Klipper's gcode_macro uses, with Python's value semantics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libm.workspace = true
