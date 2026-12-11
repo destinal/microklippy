@@ -324,6 +324,8 @@ pub struct Printer {
     pub from_motion: Receiver<FromMotion>,
     pub shared: Arc<Mutex<Shared>>,
     inbox: VecDeque<FromMotion>,
+    /// counts messages put into the inbox (a nested wait may have kept one an outer wait wants)
+    inbox_epoch: u64,
     next_notify: u64,
     next_token: u64,
     next_queue: usize,
@@ -411,6 +413,7 @@ impl Printer {
             from_motion,
             shared,
             inbox: VecDeque::new(),
+            inbox_epoch: 0,
             next_notify: 1,
             next_token: 1,
             next_queue: 1,
@@ -585,7 +588,21 @@ impl Printer {
         }
         let deadline = now() + timeout;
         loop {
+            let seen = self.inbox_epoch;
             self.poll_events();
+            // a wait nested in the events (a timer, a driver's set-up) may have put what this
+            // wait wants into the inbox: look there again
+            if self.inbox_epoch != seen {
+                let mut i = 0;
+                while i < self.inbox.len() {
+                    let m = self.inbox.remove(i).unwrap();
+                    if let Some(t) = want(self, &m) {
+                        return Some(t);
+                    }
+                    self.inbox.insert(i, m);
+                    i += 1;
+                }
+            }
             let t = now();
             if t >= deadline {
                 return None;
@@ -610,6 +627,7 @@ impl Printer {
                 return Some(t);
             }
             self.inbox.push_back(m);
+            self.inbox_epoch += 1;
             if self.inbox.len() > 1000 {
                 self.inbox.pop_front();
             }
@@ -619,9 +637,13 @@ impl Printer {
     /// Lets time pass while handling what comes in.
     pub fn pause(&mut self, dt: u64) {
         let _ = self.wait_for(dt, |_, _| None::<()>);
-        // keep the inbox from holding stale board messages
-        self.inbox
-            .retain(|m| !matches!(m, FromMotion::Msg { .. } | FromMotion::Ack { .. }));
+        // keep the inbox from holding stale board messages; recent ones may be what a wait
+        // that this pause is nested in still wants (queries match replies by send time)
+        let old = now().saturating_sub(5 * HOST_HZ);
+        self.inbox.retain(|m| match m {
+            FromMotion::Msg { receive_time, .. } | FromMotion::Ack { receive_time, .. } => *receive_time >= old,
+            _ => true,
+        });
     }
 
     /// The motion core's state once everything sent before has been done.
@@ -718,6 +740,18 @@ impl Printer {
                     _ => None,
                 });
             }
+            if found.is_none() {
+                // SerialRetryCommand: the reply may still come during the retry delay
+                found = self.wait_for(delay, |_, m| match m {
+                    FromMotion::Msg {
+                        board: b,
+                        msg,
+                        receive_time,
+                        ..
+                    } if matches(*b, msg, *receive_time) => Some((msg.clone(), *receive_time)),
+                    _ => None,
+                });
+            }
             if let Some((m, rt)) = found {
                 self.last_query_receive = rt;
                 return Ok(m);
@@ -725,7 +759,6 @@ impl Printer {
             if retries == 0 {
                 return Err(format!("Unable to obtain '{resp}' response"));
             }
-            self.pause(delay);
             retries -= 1;
             delay *= 2;
         }

@@ -209,7 +209,7 @@ impl Printer {
             ("pwm_lim", 12),
             ("sgthrs", 0),
         ] {
-            let opt = format!("driver_{}", field.to_uppercase());
+            let opt = format!("driver_{field}");
             let maxval = Fields::max_value(field) as i64;
             let v = if maxval == 1 {
                 self.cfg.get_bool(sec, &opt, Some(def != 0))?.unwrap_or(def != 0) as i64
