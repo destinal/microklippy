@@ -296,8 +296,14 @@ fn run_trap(case: &Case, tms: &[TrapMove]) -> Outcome {
         rec_take(rec, buf_c.as_mut_ptr(), buf_d.as_mut_ptr(), buf_c.len());
     }
     let last = end_t + 500_000_000;
+    // KC_FLUSH_US: the flush step (50 ms by default, a toolhead's own varies)
+    let step: u64 = std::env::var("KC_FLUSH_US")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50_000)
+        * 1000;
     while flush < last {
-        flush = (flush + 50_000_000).min(last);
+        flush = (flush + step).min(last);
         let a = Instant::now();
         st.generate(&tq, flush, &mut mine).unwrap();
         mine_t += a.elapsed().as_secs_f64();
@@ -371,6 +377,17 @@ fn replay(args: &[String]) {
             cruise_v: f(12),
             accel: f(13),
         };
+        // KC_NUDGE=t_ns:d_ns: the moves from print time t on start d ns later (how much a small
+        // difference in the planner's timing moves the steps)
+        let mut tm = tm;
+        if let Some((t0, d)) = std::env::var("KC_NUDGE").ok().and_then(|v| {
+            let (a, b) = v.split_once(':')?;
+            Some((a.parse::<u64>().ok()?, b.parse::<i64>().ok()?))
+        }) {
+            if tm.print_time >= t0 {
+                tm.print_time = tm.print_time.saturating_add_signed(d);
+            }
+        }
         if w[0] == "e" {
             e.push(tm)
         } else {
@@ -595,6 +612,12 @@ fn report(cases: &[Case], run_one: impl Fn(&Case) -> Outcome) {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(LIMIT_US);
+        // KC_AT=k: the steps around step k
+        if let Some(at) = std::env::var("KC_AT").ok().and_then(|v| v.parse::<usize>().ok()) {
+            for k in at.saturating_sub(2)..(at + 3).min(o.mine.len()).min(o.klipper.len()) {
+                println!("      {k}: mine {:?} klipper {:?}", o.mine[k], o.klipper[k]);
+            }
+        }
         // KC_WORST=n: the n largest differences, each with the step's interval (how far the
         // stepper moves in that time tells whether it was nearly still)
         let worst: usize = std::env::var("KC_WORST").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
