@@ -51,6 +51,7 @@ const USAGE: &str = "usage: microklippy PRINTER.CFG [options]
   --stdin              then read G-code lines from standard input
   --exit               leave once the commands have run (the default without -a or --stdin)
   -v, -I FILE, -o FILE, -d FILE   accepted for klippy.py's command line, ignored
+More options may be given in microklippy.args beside the program.
 ";
 
 struct Args {
@@ -67,7 +68,14 @@ struct Args {
 }
 
 fn parse_args() -> Args {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // more options from microklippy.args beside the program (a vendor's start script passes
+    // only Klippy's own)
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+        if let Ok(extra) = std::fs::read_to_string(dir.join("microklippy.args")) {
+            args.extend(extra.split_whitespace().map(|s| s.to_string()));
+        }
+    }
     let mut a = Args {
         config: String::new(),
         logfile: None,

@@ -11,7 +11,7 @@ use mkl_jinja::value::Value;
 use mkl_jinja::pyfmt::float_repr;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +21,7 @@ pub struct ApiServer {
     streams: Arc<Mutex<HashMap<u64, std::os::unix::net::UnixStream>>>,
 }
 
-static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
+static NEXT_CLIENT: AtomicUsize = AtomicUsize::new(1);
 
 impl ApiServer {
     /// Listens on `path` (an old socket there is removed first, as Klippy does).
@@ -37,7 +37,7 @@ impl ApiServer {
                     break;
                 }
                 let Ok(stream) = conn else { continue };
-                let client = NEXT_CLIENT.fetch_add(1, Ordering::SeqCst);
+                let client = NEXT_CLIENT.fetch_add(1, Ordering::SeqCst) as u64;
                 let Ok(reader) = stream.try_clone() else { continue };
                 let Ok(writer) = stream.try_clone() else { continue };
                 streams2.lock().unwrap().insert(client, stream);

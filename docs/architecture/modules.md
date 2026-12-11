@@ -653,7 +653,8 @@ What makes it the showcase:
   from the MCU and the toolhead's position from the module's result. This is
   the motion-core hook named in 6.1, and the first time a module touches the
   motion core's state, so it is designed with care: a `Toolhead::lend_stepper`
-  call that the planning core makes and the motion core obeys between moves.
+  call that the planning core makes and the motion core obeys between moves
+  (designed in `stepper-lending.md`).
 - **It owns Z homing and probing** through the homing hand-over of the
   profile (3.3), so it exercises `ProbeEndstop` plus Creality's extra
   calls (Z homing, point probing, travel between points, mesh post-processing,
