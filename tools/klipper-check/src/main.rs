@@ -172,15 +172,10 @@ struct Outcome {
     klipper_ns: f64,
 }
 
-fn run(case: &Case, moves: &[(u64, Move)]) -> Outcome {
-    let map = ClockMap::nominal(FREQ);
-    let spr = 3200i64;
-    let rd_pm = mm64_to_pos(case.rd_mm);
+/// The moves of a case's queue: the toolhead's, or the extruder's (extruder.move()).
+fn to_trap(case: &Case, moves: &[(u64, Move)]) -> Vec<TrapMove> {
     let extruder = matches!(case.kin, Kin::Extruder { .. });
-    // the moves into both queues: the toolhead's, or the extruder's (extruder.move())
-    let mut tq = TrapQ::new();
-    let ktq = unsafe { trapq_alloc() };
-    let mut end_t = T0;
+    let mut out = Vec::new();
     for (t, m) in moves {
         let mut tm = TrapMove {
             print_time: *t,
@@ -207,12 +202,30 @@ fn run(case: &Case, moves: &[(u64, Move)]) -> Outcome {
         } else if !m.is_kinematic_move {
             continue;
         }
-        end_t = tq.append(&tm);
+        out.push(tm);
+    }
+    out
+}
+
+fn run(case: &Case, moves: &[(u64, Move)]) -> Outcome {
+    run_trap(case, &to_trap(case, moves))
+}
+
+/// Both solvers on the same queue of moves.
+fn run_trap(case: &Case, tms: &[TrapMove]) -> Outcome {
+    let map = ClockMap::nominal(FREQ);
+    let spr = 3200i64;
+    let rd_pm = mm64_to_pos(case.rd_mm);
+    let mut tq = TrapQ::new();
+    let ktq = unsafe { trapq_alloc() };
+    let mut end_t = T0;
+    for tm in tms {
+        end_t = tq.append(tm);
         let mm = |p: Pos| p as f64 / 1e9;
         unsafe {
             trapq_append(
                 ktq,
-                *t as f64 / 1e9,
+                tm.print_time as f64 / 1e9,
                 tm.accel_t as f64,
                 tm.cruise_t as f64,
                 tm.decel_t as f64,
@@ -228,8 +241,7 @@ fn run(case: &Case, moves: &[(u64, Move)]) -> Outcome {
             )
         };
     }
-    let start = [moves[0].1.start_pos[0], moves[0].1.start_pos[1], moves[0].1.start_pos[2]];
-    let start = if extruder { [moves[0].1.start_pos[3], 0, 0] } else { start };
+    let start = tms[0].start_pos;
     // the steppers
     let mut st = Stepper::new(case.kin, rd_pm, spr, map);
     let (px, ax, tx) = pulses(case.sx);
@@ -277,7 +289,7 @@ fn run(case: &Case, moves: &[(u64, Move)]) -> Outcome {
     let mut klipper = Vec::new();
     let (mut mine_t, mut k_t) = (0f64, 0f64);
     // (both start where a toolhead's steppers would: flushed up to just before the first move)
-    let mut flush = T0 - 500_000_000;
+    let mut flush = tms[0].print_time.saturating_sub(500_000_000);
     st.generate(&tq, flush, &mut Rec::default()).unwrap();
     unsafe {
         itersolve_generate_steps(sk, flush as f64 / 1e9);
@@ -327,7 +339,87 @@ fn sds(steps: &[(u8, u64)]) -> Vec<(u8, u64)> {
     out
 }
 
+/// --replay FILE (microklippy's MKL_TRAPQ_LOG): its queues through both solvers - X and Y with the
+/// shapers given (--sx kind:hz --sy kind:hz), Z, and the extruder with --pa and --smooth.
+fn replay(args: &[String]) {
+    let val = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let path = val("--replay").unwrap();
+    let shaper_arg = |k: &str| -> Option<(&'static str, f64)> {
+        let v = val(k)?;
+        let (kind, hz) = v.split_once(':')?;
+        Some((Box::leak(kind.to_string().into_boxed_str()), hz.parse().ok()?))
+    };
+    let pa: f32 = val("--pa").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let smooth: f32 = val("--smooth").and_then(|v| v.parse().ok()).unwrap_or(0.04);
+    let (mut k, mut e) = (Vec::new(), Vec::new());
+    for line in std::fs::read_to_string(&path).unwrap().lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if w.len() < 14 {
+            continue;
+        }
+        let f = |i: usize| w[i].parse::<f32>().unwrap();
+        let i = |i: usize| w[i].parse::<i64>().unwrap();
+        let tm = TrapMove {
+            print_time: w[1].parse().unwrap(),
+            accel_t: f(2),
+            cruise_t: f(3),
+            decel_t: f(4),
+            start_pos: [i(5), i(6), i(7)],
+            axes_r: [f(8), f(9), f(10)],
+            start_v: f(11),
+            cruise_v: f(12),
+            accel: f(13),
+        };
+        if w[0] == "e" {
+            e.push(tm)
+        } else {
+            k.push(tm)
+        }
+    }
+    println!("{} toolhead moves, {} extruder moves from {path}", k.len(), e.len());
+    let cases = [
+        Case {
+            name: "x",
+            kin: Kin::Axis(0),
+            rd_mm: 40.0,
+            sx: shaper_arg("--sx"),
+            sy: None,
+        },
+        Case {
+            name: "y",
+            kin: Kin::Axis(1),
+            rd_mm: 40.0,
+            sx: None,
+            sy: shaper_arg("--sy"),
+        },
+        Case {
+            name: "z",
+            kin: Kin::Axis(2),
+            rd_mm: 8.0,
+            sx: None,
+            sy: None,
+        },
+        Case {
+            name: "extruder",
+            kin: Kin::Extruder {
+                pa,
+                hst: if pa > 0.0 { 0.5 * smooth } else { 0.0 },
+            },
+            rd_mm: 33.5,
+            sx: None,
+            sy: None,
+        },
+    ];
+    report(&cases, |c| {
+        run_trap(c, if matches!(c.kin, Kin::Extruder { .. }) { &e } else { &k })
+    });
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--replay") {
+        return replay(&args);
+    }
     let bench = std::env::args().any(|a| a == "--bench");
     let moves = planned(if bench { 20 } else { 2 });
     println!("{} moves planned", moves.len());
@@ -445,13 +537,19 @@ fn main() {
             sy: None,
         },
     ];
+    report(&cases, |c| run(c, &moves));
+}
+
+/// Both solvers' steps for each case, after Klipper's step+dir+step filter: the table, and where
+/// they part; exits 1 if any case differs.
+fn report(cases: &[Case], run_one: impl Fn(&Case) -> Outcome) {
     let mut bad = 0;
     println!(
         "{:<30} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
         "stepper", "steps", "klipper", "dir diff", "max us", "p99.9 us", "ns/step", "klipper"
     );
-    for c in &cases {
-        let mut o = run(c, &moves);
+    for c in cases {
+        let mut o = run_one(c);
         o.mine = sds(&o.mine);
         o.klipper = sds(&o.klipper);
         let same_n = o.mine.len() == o.klipper.len();
@@ -471,14 +569,18 @@ fn main() {
             o.mine_ns,
             o.klipper_ns
         );
-        if !same_n || dirs > 0 || us > LIMIT_US {
+        let limit = std::env::var("KC_LIMIT_US")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(LIMIT_US);
+        if !same_n || dirs > 0 || us > limit {
             bad += 1;
             // where they part
             if let Some(i) = o
                 .mine
                 .iter()
                 .zip(&o.klipper)
-                .position(|(a, b)| a.0 != b.0 || a.1.abs_diff(b.1) > 1800)
+                .position(|(a, b)| a.0 != b.0 || a.1.abs_diff(b.1) as f64 > limit * FREQ as f64 / 1e6)
             {
                 let lo = i.saturating_sub(3);
                 println!("    first difference at step {i}:");

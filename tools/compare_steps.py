@@ -23,13 +23,29 @@ import re, sys
 LINE = re.compile(r'^\s*([\d.]+)\s+(\S+)\s+(->|<-)\s+(?:seq=[0-9a-f]+\s+)?(.*)$')
 
 
+SEQ = re.compile(r'->\s+seq=([0-9a-f]+)\s')
+
+
 def parse(path):
+    """The messages, without those of retransmitted blocks (a sequence number that goes back: the
+    board runs each block once)."""
     events = []
+    next_seq, last_block = None, None
     for line in open(path):
         m = LINE.match(line)
         if not m:
             continue
         t, chip, d, rest = m.groups()
+        sm = SEQ.search(line)
+        if d == '->' and sm and not rest.startswith('('):
+            seq = int(sm.group(1), 16)
+            if (seq, t) == last_block:
+                pass        # (more messages of the same block: they share its time)
+            elif next_seq is not None and not rest.startswith('identify') and 0 < (next_seq - seq) & 15 <= 8:
+                continue    # a block sent again
+            else:
+                next_seq = (seq + 1) & 15
+            last_block = (seq, t)
         if rest.startswith('('):
             continue
         parts = rest.split()
