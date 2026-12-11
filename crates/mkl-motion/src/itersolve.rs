@@ -498,9 +498,9 @@ impl Stepper {
             let guess_dist = g_p - target;
             // close enough: within DIST_TOL and, at the speed the last two guesses show, within
             // STEP_TIME_TOL of the step's time (a slow stepper turns a small distance into a long time)
-            let slope = (g_p - og_p) / (g_t - og_t);
+            // (|guess_dist| / speed <= STEP_TIME_TOL, without a division)
             let close = guess_dist.abs() <= DIST_TOL_FINE
-                || (guess_dist.abs() <= DIST_TOL && guess_dist.abs() <= STEP_TIME_TOL * slope.abs());
+                || (guess_dist.abs() <= DIST_TOL && guess_dist.abs() * (g_t - og_t).abs() <= STEP_TIME_TOL * (g_p - og_p).abs());
             if !close {
                 let rel_dist = if sdir { guess_dist } else { -guess_dist };
                 if rel_dist > 0.0 {
