@@ -41,8 +41,8 @@ def parse(path):
             seq = int(sm.group(1), 16)
             if (seq, t) == last_block:
                 pass        # (more messages of the same block: they share its time)
-            elif next_seq is not None and not rest.startswith('identify') and 0 < (next_seq - seq) & 15 <= 8:
-                continue    # a block sent again
+            elif next_seq is not None and not rest.startswith('identify') and seq != next_seq:
+                continue    # a block sent again (a new one always has the next number)
             else:
                 next_seq = (seq + 1) & 15
             last_block = (seq, t)

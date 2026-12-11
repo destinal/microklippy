@@ -13,8 +13,8 @@ pub struct WireLog {
     names: Vec<String>,
     dicts: HashMap<usize, Arc<Dictionary>>,
     tx: HashMap<usize, BlockReader>,
-    /// The sequence number each board's next new block has (a lower one is a retransmission,
-    /// which the board does not run again: logged as such, not decoded again).
+    /// The sequence number each board's next new block has (any other is a retransmission, which
+    /// the board does not run again: logged as such, not decoded again).
     next_seq: HashMap<usize, u8>,
 }
 
@@ -63,8 +63,9 @@ impl WireLog {
                 .decode_commands(payload)
                 .is_ok_and(|m| m.first().is_some_and(|m| m.name() == "identify"));
             if let Some(n) = next.filter(|_| !identify) {
-                let behind = n.wrapping_sub(seq) & 0x0f;
-                if behind != 0 && behind <= 8 {
+                // (a new block always has the next number: any other is one sent again, up to all
+                // the blocks not yet acknowledged)
+                if seq != n {
                     lines.push(format!(
                         "{:>14.9} {:<8} -> seq={:x} (retransmission)",
                         t as f64 / 1e9,
