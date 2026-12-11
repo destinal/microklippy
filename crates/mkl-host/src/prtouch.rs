@@ -657,6 +657,22 @@ impl Printer {
         self.pr_send(false, &text)
     }
 
+    /// The pressure side's stop, waited for: until the bed board has it, it holds the trigger
+    /// wire, and a lift the main board starts meanwhile ends at once as "triggered" (seen on
+    /// prtv: a 1363-step lift that moved nothing). Stock's Python is slow enough never to meet
+    /// this; microklippy's next command follows within milliseconds.
+    fn pr_pres_stop_acked(&mut self, dir: i64) -> PResult<()> {
+        let (mcu, q, oid) = {
+            let p = self.pt();
+            (p.pres_mcu, p.pres_q, p.pres_oid)
+        };
+        let text = format!(
+            "start_pres_prtouch oid={oid} tri_dir={dir} acq_ms=0 send_ms=0 need_cnt=0 tri_hftr_cut=0 tri_lftr_k1=0 min_hold=0 max_hold=0"
+        );
+        let data = self.mcus[mcu].dict.encode_text(&text).map_err(|e| e.to_string())?;
+        self.send_acked(mcu, data, q, secs(1.))
+    }
+
     fn pr_clear(&mut self) {
         let p = self.pt_mut();
         p.step_res.clear();
@@ -940,20 +956,40 @@ impl Printer {
         });
         // the boards are stopped whatever happened
         self.pr_step_stop(0)?;
-        self.pr_pres_start(0, None)?;
+        self.pr_pres_stop_acked(0)?;
         r?;
         Ok(cnt)
     }
 
     /// An MCU-driven lift of `cnt` steps (dir 1), waiting for its 32 records.
     fn pr_lift(&mut self, cnt: i64, us: i64, acc: i64) -> PResult<()> {
-        self.pt_mut().step_res.clear();
-        let send = self.pt().c.tri_send_ms;
-        self.pr_step_start(1, send, cnt, us, acc)?;
-        let t = cnt as f64 * us as f64 / 1e6 + 5.;
-        let r = self.pr_wait(t, |p| p.step_res.len() >= MAX_BUF_LEN);
-        self.pr_step_stop(1)?;
-        r.map(|_| ())
+        let mut cnt = cnt;
+        for attempt in 0..2 {
+            self.pt_mut().step_res.clear();
+            let send = self.pt().c.tri_send_ms;
+            self.pr_step_start(1, send, cnt, us, acc)?;
+            let t = cnt as f64 * us as f64 / 1e6 + 5.;
+            let r = self.pr_wait(t, |p| p.step_res.len() >= MAX_BUF_LEN);
+            self.pr_step_stop(1)?;
+            r?;
+            // the records count the steps still to go: a finished lift ends at 0. One that
+            // ended early (the board took the trigger wire as a contact) loses Z's position:
+            // the rest is lifted again. Not seen with stock's timing; a safety net.
+            let left = self.pt().step_res.last().map(|s| s.step as i64).unwrap_or(0);
+            if left <= 0 || left > cnt || attempt == 1 {
+                if left > 0 && left <= cnt {
+                    pl("WHY ERROR", &format!("board-driven lift ended {left} steps short"));
+                }
+                return Ok(());
+            }
+            pl(
+                "WHY ERROR",
+                &format!("board-driven lift ended {left} of {cnt} steps short: lifting the rest"),
+            );
+            cnt = left;
+            self.pr_delay(0.05)?;
+        }
+        Ok(())
     }
 
     /// ck_and_manual_get_step(): the missing step records, read again index by index.

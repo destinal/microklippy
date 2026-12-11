@@ -707,6 +707,29 @@ impl Printer {
         });
     }
 
+    /// Sends a command and waits until the board has acknowledged its block (it has the
+    /// command): prtouch's stops, which the other board's next move must not overtake.
+    pub fn send_acked(&mut self, mcu: usize, data: Vec<u8>, queue: Queue, timeout: u64) -> PResult<()> {
+        let board = self.mcus[mcu].board;
+        let notify = self.next_notify;
+        self.next_notify += 1;
+        self.motion(ToMotion::Send {
+            board,
+            data,
+            min_clock: 0,
+            req_clock: 0,
+            queue,
+            notify,
+        });
+        match self.wait_for(timeout, |_, m| match m {
+            FromMotion::Ack { notify: n, .. } if *n == notify => Some(()),
+            _ => None,
+        }) {
+            Some(()) => Ok(()),
+            None => Err(format!("mcu '{}': no acknowledgement", self.mcus[mcu].name)),
+        }
+    }
+
     pub fn send_text(&mut self, mcu: usize, text: &str) -> PResult<()> {
         let data = self.mcus[mcu].dict.encode_text(text).map_err(|e| e.to_string())?;
         self.send(mcu, data, 0, 0, Queue::Default);
