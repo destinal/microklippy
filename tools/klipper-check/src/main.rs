@@ -339,8 +339,9 @@ fn sds(steps: &[(u8, u64)]) -> Vec<(u8, u64)> {
     out
 }
 
-/// --replay FILE (microklippy's MKL_TRAPQ_LOG): its queues through both solvers - X and Y with the
-/// shapers given (--sx kind:hz --sy kind:hz), Z, and the extruder with --pa and --smooth.
+/// --replay FILE (microklippy's MKL_TRAPQ_LOG): its queues through both solvers - X and Y (or with
+/// --corexy the belts A and B) with the shapers given (--sx kind:hz --sy kind:hz), Z, and the
+/// extruder with --pa and --smooth.
 fn replay(args: &[String]) {
     let val = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let path = val("--replay").unwrap();
@@ -397,19 +398,20 @@ fn replay(args: &[String]) {
         k.len(),
         e.len()
     );
+    let corexy = args.iter().any(|a| a == "--corexy");
     let cases = [
         Case {
-            name: "x",
-            kin: Kin::Axis(0),
+            name: if corexy { "a" } else { "x" },
+            kin: if corexy { Kin::CoreXyPlus } else { Kin::Axis(0) },
             rd_mm: 40.0,
             sx: shaper_arg("--sx"),
-            sy: None,
+            sy: if corexy { shaper_arg("--sy") } else { None },
         },
         Case {
-            name: "y",
-            kin: Kin::Axis(1),
+            name: if corexy { "b" } else { "y" },
+            kin: if corexy { Kin::CoreXyMinus } else { Kin::Axis(1) },
             rd_mm: 40.0,
-            sx: None,
+            sx: if corexy { shaper_arg("--sx") } else { None },
             sy: shaper_arg("--sy"),
         },
         Case {
