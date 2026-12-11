@@ -675,7 +675,21 @@ impl Printer {
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return None,
             };
+            let before = self.inbox_epoch;
             let Some(m) = self.route(m) else {
+                // what route() ran may have waited itself (a TMC driver switched off by a
+                // stepper-enable event): what it left in the inbox may be what this wait wants
+                if self.inbox_epoch != before {
+                    let mut i = 0;
+                    while i < self.inbox.len() {
+                        let m = self.inbox.remove(i).unwrap();
+                        if let Some(t) = want(self, &m) {
+                            return Some(t);
+                        }
+                        self.inbox.insert(i, m);
+                        i += 1;
+                    }
+                }
                 if let Some(t) = want(self, &FromMotion::Error(String::new())) {
                     // a routed message may be what the caller waits for (a trigger, a drip's end)
                     return Some(t);
