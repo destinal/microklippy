@@ -13,7 +13,7 @@
 // its tolerances are float32's.
 
 use crate::stepcompress::StepCompress;
-use crate::trapq::{Pos, Segment, TrapQ, PM_PER_MM};
+use crate::trapq::{Pos, Segment, TrapQ};
 use mkl_time::ClockMap;
 
 /// Where the steps go: the step compressor, or a recorder (tests, benchmarks).
@@ -163,12 +163,6 @@ fn rel_mm(p: Pos) -> f32 {
 fn axis_delta(tq: &TrapQ, i: usize, t: f32, t2: f32, a: usize) -> f32 {
     // travel within a segment from one time to another
     let span = |m: &Segment, from: f32, to: f32| m.axes_r[a] * ((to - from) * (m.start_v + m.half_accel * (to + from)));
-    // where the next segment starts less where this one ends (pm): nothing, but where a position
-    // was set anew (as trapq.append() places each next part)
-    let jump = |m: &Segment, next: &Segment| {
-        let end = m.start_pos[a] + (m.axes_r[a] * m.distance(m.move_t_s) * PM_PER_MM) as i64;
-        rel_mm(next.start_pos[a] - end)
-    };
     let s = &tq.segments[i];
     if (0.0..=s.move_t_s).contains(&t2) {
         return span(s, t, t2);
@@ -179,8 +173,8 @@ fn axis_delta(tq: &TrapQ, i: usize, t: f32, t2: f32, a: usize) -> f32 {
         let mut rem = t2 - s.move_t_s;
         let mut j = i;
         while j + 1 < n {
-            let (cur, next) = (&tq.segments[j], &tq.segments[j + 1]);
-            acc += jump(cur, next);
+            let next = &tq.segments[j + 1];
+            acc += next.jump[a];
             if rem <= next.move_t_s {
                 return acc + span(next, 0.0, rem);
             }
@@ -194,8 +188,8 @@ fn axis_delta(tq: &TrapQ, i: usize, t: f32, t2: f32, a: usize) -> f32 {
     let mut back = -t2;
     let mut j = i;
     while j > 0 {
-        let (prev, cur) = (&tq.segments[j - 1], &tq.segments[j]);
-        acc -= jump(prev, cur);
+        let prev = &tq.segments[j - 1];
+        acc -= tq.segments[j].jump[a];
         if back <= prev.move_t_s {
             return acc + span(prev, prev.move_t_s, prev.move_t_s - back);
         }
@@ -270,6 +264,7 @@ fn seg_or_tail(tq: &TrapQ, j: usize) -> Segment {
                 half_accel: 0.0,
                 start_pos: end,
                 axes_r: [0.0; 3],
+                jump: [0.0; 3],
             }
         }
     }

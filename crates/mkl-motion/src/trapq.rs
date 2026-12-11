@@ -43,6 +43,10 @@ pub struct Segment {
     pub half_accel: f32,
     pub start_pos: [Pos; 3],
     pub axes_r: [f32; 3],
+    /// Where it starts less where the segment before it ended, mm: nothing but where a position
+    /// was set anew (input shaping looks across segments by differences, and needs no
+    /// conversion from integers for that)
+    pub jump: [f32; 3],
 }
 
 impl Segment {
@@ -53,6 +57,12 @@ impl Segment {
     /// Distance along the move after `t` seconds.
     pub fn distance(&self, t: f32) -> f32 {
         (self.start_v + self.half_accel * t) * t
+    }
+
+    /// Where it ends, as trapq.append() places the next part.
+    pub fn end_pos(&self) -> [Pos; 3] {
+        let d = self.distance(self.move_t_s);
+        core::array::from_fn(|a| self.start_pos[a] + (self.axes_r[a] * d * PM_PER_MM) as i64)
     }
 
     /// Seconds into the segment at which `d` mm along it is reached.
@@ -136,8 +146,9 @@ impl TrapQ {
 
     /// Adds a segment, with a null segment (standing still) in front of it where
     /// time has passed since the last one (trapq_add_move()).
-    fn add(&mut self, seg: Segment) {
+    fn add(&mut self, mut seg: Segment) {
         let prev_end = self.segments.back().map(|s| s.end_time());
+        let end_pos = self.segments.back().map(|s| s.end_pos());
         let gap_from = match prev_end {
             Some(e) if e < seg.print_time => Some(e),
             Some(_) => None,
@@ -145,6 +156,12 @@ impl TrapQ {
             None if seg.print_time > MAX_NULL_MOVE => Some(seg.print_time - MAX_NULL_MOVE),
             None if seg.print_time > 0 => Some(0),
             None => None,
+        };
+        let jump = |at: &[Pos; 3]| -> [f32; 3] {
+            match end_pos {
+                Some(e) => core::array::from_fn(|a| (at[a] - e[a]) as f32 * (1.0 / PM_PER_MM)),
+                None => [0.0; 3],
+            }
         };
         if let Some(from) = gap_from {
             let move_t = seg.print_time - from;
@@ -156,7 +173,11 @@ impl TrapQ {
                 half_accel: 0.0,
                 start_pos: seg.start_pos,
                 axes_r: [0.0; 3],
+                jump: jump(&seg.start_pos),
             });
+            seg.jump = [0.0; 3];
+        } else {
+            seg.jump = jump(&seg.start_pos);
         }
         self.segments.push_back(seg);
     }
@@ -193,6 +214,7 @@ impl TrapQ {
                     half_accel: ha,
                     start_pos: pos,
                     axes_r: m.axes_r,
+                    jump: [0.0; 3],
                 };
                 let d = seg.distance(piece_s);
                 for (p, r) in pos.iter_mut().zip(m.axes_r) {
