@@ -1,0 +1,10 @@
+[package]
+name = "mkl-motion"
+description = "Motion: trapezoid moves, look-ahead, step generation, step compression and board move queues (no_std + alloc)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libm.workspace = true
+mkl-time = { path = "../mkl-time" }

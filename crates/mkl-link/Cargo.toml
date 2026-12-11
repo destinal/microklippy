@@ -1,0 +1,10 @@
+[package]
+name = "mkl-link"
+description = "The host end of a Klipper board line: sequence numbers, acknowledgements, retransmission and command queues (no_std + alloc)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mkl-proto = { path = "../mkl-proto" }
+mkl-time = { path = "../mkl-time" }

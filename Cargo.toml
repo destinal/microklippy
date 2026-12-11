@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mkl-proto",
+    "crates/mkl-time",
+    "crates/mkl-link",
+    "crates/mkl-motion",
+    "crates/mkl-config",
+    "crates/mkl-host",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/destinal/microklippy"
+
+[workspace.dependencies]
+libm = "0.2"
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[profile.release]
+debug = 1

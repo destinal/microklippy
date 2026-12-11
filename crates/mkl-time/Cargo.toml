@@ -1,0 +1,8 @@
+[package]
+name = "mkl-time"
+description = "Host time in fixed ticks, board clocks and clock synchronisation (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
