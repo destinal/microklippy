@@ -136,6 +136,17 @@ impl Printer {
     }
 
     /// gcode._respond_error()'s report: errors with a key go to pipe.json for Creality's cloud.
+    /// gcode.py's handler for an exception that is not a G-code error: key60, and a shutdown.
+    pub fn internal_error(&mut self, cmd: &str) -> String {
+        let msg = self.cx_raw(
+            format!(r#"{{"code":"key60", "msg":"Internal error on command:{cmd}", "values": ["{cmd}"]}}"#),
+            format!("Internal error on command:\"{cmd}\""),
+        );
+        klog!("{msg}");
+        self.invoke_shutdown(&msg);
+        msg
+    }
+
     pub fn creality_report_error(&mut self, msg: &str) {
         if let Some(k) = find_key(msg) {
             report_information(&format!("key{k}"));
@@ -659,7 +670,12 @@ fn cmd_cx_print_draw_one_line(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     p.respond_info(&format!("can_break_flag = {flag}"), true);
     let (et, bt) = {
         let c = p.cr.custom_macro.as_ref().unwrap();
-        (c.extruder_temp.unwrap_or(0.), c.bed_temp.unwrap_or(0.))
+        (c.extruder_temp, c.bed_temp)
+    };
+    // Creality's 'M104 S%d' % None: a TypeError, Klippy's internal error (key60) and a shutdown,
+    // when no CX_ROUGH_G28 ran since the start (a print started with PRINT_PREPARED set by hand)
+    let (Some(et), Some(bt)) = (et, bt) else {
+        return Err(p.internal_error("CX_PRINT_DRAW_ONE_LINE"));
     };
     p.run_script(&format!("M104 S{}", et as i64))?;
     p.run_script(&format!("M140 S{}", bt as i64))?;
