@@ -7,6 +7,7 @@
 #![no_std]
 extern crate alloc;
 
+pub mod itersolve;
 pub mod lookahead;
 pub mod stepcompress;
 pub mod stepgen;

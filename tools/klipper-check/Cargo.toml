@@ -1,0 +1,16 @@
+[package]
+name = "klipper-check"
+description = "microklippy's step generation checked against Klipper's own C (klippy/chelper), and timed"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+mkl-motion = { path = "../../crates/mkl-motion" }
+mkl-time = { path = "../../crates/mkl-time" }
+
+[profile.release]
+debug = 1
+
+[workspace]

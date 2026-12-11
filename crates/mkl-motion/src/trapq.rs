@@ -122,56 +122,90 @@ pub struct TrapQ {
     pub history: VecDeque<Segment>,
 }
 
+/// The longest null segment put in front of the first move (MAX_NULL_MOVE): positions
+/// before a move are looked up within it (input shaping, pressure advance).
+const MAX_NULL_MOVE: u64 = 1_000_000_000;
+
 impl TrapQ {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Adds a segment, with a null segment (standing still) in front of it where
+    /// time has passed since the last one (trapq_add_move()).
+    fn add(&mut self, seg: Segment) {
+        let prev_end = self.segments.back().map(|s| s.end_time());
+        let gap_from = match prev_end {
+            Some(e) if e < seg.print_time => Some(e),
+            Some(_) => None,
+            // (the queue is empty: a null segment of at most a second)
+            None if seg.print_time > MAX_NULL_MOVE => Some(seg.print_time - MAX_NULL_MOVE),
+            None if seg.print_time > 0 => Some(0),
+            None => None,
+        };
+        if let Some(from) = gap_from {
+            let move_t = seg.print_time - from;
+            self.segments.push_back(Segment {
+                print_time: from,
+                move_t,
+                move_t_s: move_t as f32 * 1.0e-9,
+                start_v: 0.0,
+                half_accel: 0.0,
+                start_pos: seg.start_pos,
+                axes_r: [0.0; 3],
+            });
+        }
+        self.segments.push_back(seg);
     }
 
     /// Splits a move into its parts (trapq_append()). Returns its end time.
     pub fn append(&mut self, m: &TrapMove) -> u64 {
         let mut t = m.print_time;
         let mut pos = m.start_pos;
-        let add = |q: &mut TrapQ, dur_s: f32, v0: f32, ha: f32, pos: &mut [Pos; 3], t: &mut u64| {
+        let parts = [
+            (m.accel_t, m.start_v, 0.5 * m.accel),
+            (m.cruise_t, m.cruise_v, 0.0),
+            (m.decel_t, m.cruise_v, -0.5 * m.accel),
+        ];
+        for (dur_s, v0, ha) in parts {
             if dur_s <= 0.0 {
-                return;
+                continue;
             }
             let ticks = part_ticks(dur_s);
             let seg = Segment {
-                print_time: *t,
+                print_time: t,
                 move_t: ticks,
                 move_t_s: dur_s,
                 start_v: v0,
                 half_accel: ha,
-                start_pos: *pos,
+                start_pos: pos,
                 axes_r: m.axes_r,
             };
             let d = seg.distance(dur_s);
             for (p, r) in pos.iter_mut().zip(m.axes_r) {
                 *p += (r * d * PM_PER_MM) as i64;
             }
-            *t += ticks;
-            q.segments.push_back(seg);
-        };
-        add(self, m.accel_t, m.start_v, 0.5 * m.accel, &mut pos, &mut t);
-        add(self, m.cruise_t, m.cruise_v, 0.0, &mut pos, &mut t);
-        add(self, m.decel_t, m.cruise_v, -0.5 * m.accel, &mut pos, &mut t);
+            t += ticks;
+            self.add(seg);
+        }
         t
     }
 
-    /// Moves segments that ended before `free_time` to the history, and drops
-    /// history older than `clear_history_time` (trapq_finalize_moves()).
+    /// Moves segments that ended before `free_time` to the history (those that moved;
+    /// null segments are dropped), and drops history older than `clear_history_time`
+    /// (trapq_finalize_moves()).
     pub fn finalize(&mut self, free_time: u64, clear_history_time: u64) {
         while let Some(s) = self.segments.front() {
             if s.end_time() > free_time {
                 break;
             }
             let s = self.segments.pop_front().unwrap();
-            self.history.push_back(s);
-        }
-        while let Some(s) = self.history.front() {
-            if s.end_time() > clear_history_time {
-                break;
+            if s.start_v != 0.0 || s.half_accel != 0.0 {
+                self.history.push_back(s);
             }
+        }
+        // (the latest stays)
+        while self.history.len() > 1 && self.history.front().is_some_and(|s| s.end_time() <= clear_history_time) {
             self.history.pop_front();
         }
     }
@@ -179,11 +213,37 @@ impl TrapQ {
     /// Drops all pending segments (after a homing move stopped early).
     pub fn clear_pending(&mut self) {
         while let Some(s) = self.segments.pop_front() {
-            self.history.push_back(s);
+            if s.start_v != 0.0 || s.half_accel != 0.0 {
+                self.history.push_back(s);
+            }
         }
     }
 
     pub fn end_time(&self) -> u64 {
         self.segments.back().map(|s| s.end_time()).unwrap_or(0)
+    }
+
+    /// The segment that holds `time` seconds after segment `i`'s start (negative: before it),
+    /// and the time into it; before the first or after the last, those, clamped to their ends
+    /// (the trapq's sentinels: standing at the first's start, the last's end).
+    pub fn locate(&self, mut i: usize, mut time: f32) -> (usize, f32) {
+        while time < 0.0 {
+            if i == 0 {
+                return (0, 0.0);
+            }
+            i -= 1;
+            time += self.segments[i].move_t_s;
+        }
+        loop {
+            let s = &self.segments[i];
+            if time <= s.move_t_s {
+                return (i, time);
+            }
+            if i + 1 >= self.segments.len() {
+                return (i, s.move_t_s);
+            }
+            time -= s.move_t_s;
+            i += 1;
+        }
     }
 }
