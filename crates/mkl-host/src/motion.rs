@@ -13,8 +13,8 @@ use crate::clock::now;
 use crate::msgs::*;
 use crate::wirelog::WireLog;
 use mkl_link::{Link, Message, QueueId, Received};
+use mkl_motion::itersolve::{Kin, Stepper};
 use mkl_motion::stepcompress::{StepCmd, StepCompress};
-use mkl_motion::stepgen::StepperKin;
 use mkl_motion::steppersync::StepperSync;
 use mkl_motion::trapq::{TrapMove, TrapQ};
 use mkl_proto::{Dictionary, MsgFormat};
@@ -90,7 +90,7 @@ impl MBoard {
 
 struct MStepper {
     board: BoardId,
-    kin: StepperKin,
+    kin: Stepper,
     sc: StepCompress,
     mcu_position_offset: i64,
     enable: Option<usize>,
@@ -99,6 +99,10 @@ struct MStepper {
 }
 
 impl MStepper {
+    fn is_extruder(&self) -> bool {
+        matches!(self.kin.kin, Kin::Extruder { .. })
+    }
+
     /// get_mcu_position(): the commanded position in whole board steps.
     fn mcu_position(&self) -> i64 {
         let dist = self.kin.commanded_pos() as i128 + self.mcu_position_offset as i128;
@@ -116,6 +120,13 @@ impl MStepper {
         let dist = (mcu_pos as i128 * self.kin.rd_pm as i128 / self.kin.spr as i128) as i64;
         self.mcu_position_offset = dist - self.kin.commanded_pos();
     }
+}
+
+/// A fan and its state (fan.py's last_fan_time, last_fan_value; MCU_pwm's last clock).
+struct MFan {
+    s: FanSetup,
+    last_time: u64,
+    last_value: f32,
 }
 
 struct MEnable {
@@ -154,7 +165,10 @@ pub struct MotionCore {
     boards: Vec<MBoard>,
     steppers: Vec<MStepper>,
     enables: Vec<MEnable>,
+    fans: Vec<MFan>,
     trapq: TrapQ,
+    /// The extruder's own queue (extruder.py's trapq).
+    e_trapq: TrapQ,
     print_time: u64,
     last_flush_time: u64,
     min_restart_time: u64,
@@ -170,6 +184,9 @@ pub struct MotionCore {
     log: Option<WireLog>,
     quit: bool,
     debug: bool,
+    /// MKL_RAW_STEPS=FILE: every stepper's steps before compression, and the board positions
+    /// the steppers were told, written there at the end.
+    raw_steps: Option<(String, Vec<String>)>,
 }
 
 impl MotionCore {
@@ -181,7 +198,9 @@ impl MotionCore {
             boards: Vec::new(),
             steppers: Vec::new(),
             enables: Vec::new(),
+            fans: Vec::new(),
             trapq: TrapQ::new(),
+            e_trapq: TrapQ::new(),
             print_time: 0,
             last_flush_time: 0,
             min_restart_time: 0,
@@ -197,6 +216,7 @@ impl MotionCore {
             log,
             quit: false,
             debug: std::env::var_os("MKL_DEBUG").is_some(),
+            raw_steps: std::env::var("MKL_RAW_STEPS").ok().map(|p| (p, Vec::new())),
         }
     }
 
@@ -234,6 +254,18 @@ impl MotionCore {
         self.boards.len() - 1
     }
 
+    /// The recorded steps into the raw file's lines (MKL_RAW_STEPS).
+    fn raw_flush(&mut self) {
+        let Some((_, lines)) = self.raw_steps.as_mut() else { return };
+        for s in self.steppers.iter_mut() {
+            if let Some(r) = s.sc.record.as_mut() {
+                for (c, d) in r.drain(..) {
+                    lines.push(format!("s {} {c} {d}", s.sc.oid));
+                }
+            }
+        }
+    }
+
     pub fn run(mut self) {
         while !self.quit {
             let t = now();
@@ -244,12 +276,23 @@ impl MotionCore {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            if self.raw_steps.as_ref().is_some_and(|(_, l)| l.len() > 1_000_000) {
+                self.raw_flush();
+            }
             // take whatever else is queued before the next round
             while let Ok(m) = self.rx.try_recv() {
                 self.input(m);
                 if self.quit {
                     break;
                 }
+            }
+        }
+        self.raw_flush();
+        if let Some((path, lines)) = self.raw_steps.take() {
+            let mut text = lines.join("\n");
+            text.push('\n');
+            if let Err(e) = std::fs::write(&path, text) {
+                eprintln!("microklippy: {path}: {e}");
             }
         }
     }
@@ -375,7 +418,10 @@ impl MotionCore {
                 let sds = b.print_map.ticks(ms(1) * 3 / 4); // SDS_FILTER_TIME 0.000750
                 let mut sc = StepCompress::new(s.oid, s.max_error_ticks, sds);
                 sc.set_invert_sdir(s.invert_dir);
-                let kin = StepperKin::new(s.axis, s.rd_pm, s.spr, b.print_map);
+                if self.raw_steps.is_some() {
+                    sc.record = Some(Vec::new());
+                }
+                let kin = Stepper::new(s.kin, s.rd_pm, s.spr, b.print_map);
                 self.steppers.push(MStepper {
                     board: s.board,
                     kin,
@@ -386,6 +432,12 @@ impl MotionCore {
                     want_active_callback: true,
                 });
             }
+            ToMotion::AddFan(f) => self.fans.push(MFan {
+                s: f,
+                last_time: 0,
+                last_value: 0.0,
+            }),
+            ToMotion::FanSpeed { fan, value } => self.fan_speed(fan, self.print_time, value),
             ToMotion::SetMoveCount { board, moves } => {
                 self.boards[board].ssync = Some(StepperSync::new(moves));
             }
@@ -396,6 +448,11 @@ impl MotionCore {
                 }
                 let s = &mut self.steppers[stepper];
                 s.set_mcu_position(pos);
+                let oid = s.sc.oid;
+                self.raw_flush();
+                if let Some((_, lines)) = self.raw_steps.as_mut() {
+                    lines.push(format!("p {oid} {pos}"));
+                }
             }
             ToMotion::StepperHomingEnd { stepper, reset_cmd } => {
                 let s = &mut self.steppers[stepper];
@@ -405,11 +462,24 @@ impl MotionCore {
                 }
             }
             ToMotion::SetPosition { pos } => {
-                for s in self.steppers.iter_mut().filter(|s| s.kin.axis < 3) {
+                for s in self.steppers.iter_mut().filter(|s| !s.is_extruder()) {
                     let mcu_pos = s.mcu_position();
-                    s.kin.set_position(pos[s.kin.axis]);
+                    s.kin.set_position(pos);
                     s.set_mcu_position(mcu_pos);
                 }
+            }
+            ToMotion::SetShaper { axis, pulses } => {
+                for s in self.steppers.iter_mut() {
+                    s.kin.set_shaper(axis, pulses);
+                }
+                self.update_kin_flush_delay();
+            }
+            ToMotion::SetPressureAdvance { pa, smooth_time } => {
+                let hst = if pa != 0.0 { 0.5 * smooth_time } else { 0.0 };
+                for s in self.steppers.iter_mut().filter(|s| s.is_extruder()) {
+                    s.kin.kin = Kin::Extruder { pa, hst };
+                }
+                self.update_kin_flush_delay();
             }
             ToMotion::ProcessMoves {
                 moves,
@@ -482,6 +552,13 @@ impl MotionCore {
 
     // ---- the toolhead's timeline
 
+    /// note_step_generation_scan_time(): the longest window any stepper may step before or
+    /// after its moves (input shaping, pressure advance's smoothing), at least SDS_CHECK_TIME.
+    fn update_kin_flush_delay(&mut self) {
+        let w = self.steppers.iter().map(|s| s.kin.generation_window()).fold(0f32, f32::max);
+        self.kin_flush_delay = SDS_CHECK_TIME.max((w as f64 * 1e9).round() as u64);
+    }
+
     fn calc_print_time(&mut self) {
         let est = self.est_print_time(now());
         let kin_time = (est + MIN_KIN_TIME).max(self.min_restart_time) + self.kin_flush_delay;
@@ -515,10 +592,25 @@ impl MotionCore {
                 cruise_v: m.cruise_v,
                 accel: m.accel,
             };
+            if m.e_move {
+                // extruder.move(): filament on axis 0, the pressure advance flag on axis 1
+                let e = TrapMove {
+                    start_pos: [m.e_start, 0, 0],
+                    axes_r: [1.0, (m.e_r > 0.0 && m.e_with_xy) as u8 as f32, 0.0],
+                    start_v: m.start_v * m.e_r,
+                    cruise_v: m.cruise_v * m.e_r,
+                    accel: m.accel * m.e_r,
+                    ..tm
+                };
+                self.e_trapq.append(&e);
+            }
             if m.kinematic {
                 next = self.trapq.append(&tm);
             } else {
                 next += tm.total_ticks();
+            }
+            for &(fan, value) in &m.fans {
+                self.fan_speed(fan, next, value);
             }
         }
         if drip {
@@ -555,6 +647,7 @@ impl MotionCore {
         self.min_restart_time = self.min_restart_time.max(sg_flush_time);
         let free_time = sg_flush_time.saturating_sub(self.kin_flush_delay);
         self.trapq.finalize(free_time, self.clear_history_time);
+        self.e_trapq.finalize(free_time, self.clear_history_time);
         for b in 0..self.boards.len() {
             self.flush_moves(b, flush_time, self.clear_history_time);
         }
@@ -562,22 +655,66 @@ impl MotionCore {
     }
 
     fn generate_steps(&mut self, i: usize, flush_time: u64) {
-        if self.steppers[i].kin.axis > 2 {
-            // the extruder has a queue of its own (phase 2)
-            return;
-        }
+        let tq = if self.steppers[i].is_extruder() {
+            &self.e_trapq
+        } else {
+            &self.trapq
+        };
         if self.steppers[i].want_active_callback {
-            if let Some(t) = self.steppers[i].kin.check_active(&self.trapq, flush_time) {
+            if let Some(t) = self.steppers[i].kin.check_active(tq, flush_time) {
                 self.steppers[i].want_active_callback = false;
                 self.motor_enable(i, t);
             }
         }
+        let tq = if self.steppers[i].is_extruder() {
+            &self.e_trapq
+        } else {
+            &self.trapq
+        };
         let s = &mut self.steppers[i];
-        if let Err(e) = s.kin.generate(&self.trapq, flush_time, &mut s.sc) {
+        if let Err(e) = s.kin.generate(tq, flush_time, &mut s.sc) {
             let _ = self
                 .tx
                 .send(FromMotion::Error(format!("Internal error in stepcompress: {e}")));
         }
+    }
+
+    /// fan.set_speed(): at `print_time`, at least FAN_MIN_TIME after the last change, with a kick
+    /// at full power first when starting from still or speeding up a lot.
+    fn fan_speed(&mut self, fan: usize, print_time: u64, value: f32) {
+        const FAN_MIN_TIME: u64 = ms(100);
+        let Some(f) = self.fans.get(fan) else { return };
+        let value = if value < f.s.off_below { 0.0 } else { value };
+        let value = (value * f.s.max_power).clamp(0.0, f.s.max_power);
+        if value == f.last_value {
+            return;
+        }
+        let mut pt = print_time.max(f.last_time + FAN_MIN_TIME);
+        let max_power = f.s.max_power;
+        if value > 0.0 && value < max_power && f.s.kick_start > 0 && (f.last_value == 0.0 || value - f.last_value > 0.5) {
+            self.fan_pwm(fan, pt, max_power);
+            pt += self.fans[fan].s.kick_start;
+        }
+        self.fan_pwm(fan, pt, value);
+        let f = &mut self.fans[fan];
+        f.last_time = pt;
+        f.last_value = value;
+    }
+
+    /// MCU_pwm.set_pwm() of a fan: queue_digital_out at the print time.
+    fn fan_pwm(&mut self, fan: usize, print_time: u64, value: f32) {
+        let f = &self.fans[fan];
+        let b = &mut self.boards[f.s.board];
+        let Some(fmt) = &b.cmd_digital_out else { return };
+        let clock = b.print_map.clock(print_time);
+        let v = if f.s.invert { 1.0 - value as f64 } else { value as f64 };
+        let on = (v.clamp(0.0, 1.0) * f.s.pwm_max + 0.5) as i64;
+        if let Ok(data) = b.dict.encode(fmt, &[f.s.oid as i64, clock as i64, on]) {
+            let q = b.queue(f.s.queue);
+            b.link.send(q, Message::new(data, f.s.last_clock, clock));
+            b.next_wake = Some(0);
+        }
+        self.fans[fan].s.last_clock = clock;
     }
 
     fn set_digital(&mut self, e: usize, print_time: u64, value: bool) {

@@ -16,6 +16,7 @@ use crate::wirelog::WireLog;
 use mkl_config::pins::{parse_pin, Aliases};
 use mkl_config::thermistor::{builtin, Thermistor};
 use mkl_config::Config;
+use mkl_motion::itersolve::Kin;
 use mkl_motion::lookahead::{Limits, LookAhead};
 use mkl_motion::trapq::{mm64_to_pos, Pos};
 use mkl_proto::{Dictionary, Msg};
@@ -101,6 +102,8 @@ pub struct StepperObj {
     pub steps_per_rotation: i64,
     pub step_pulse_duration: Option<f64>,
     pub axis: usize,
+    /// Its position from the toolhead's (cartesian: an axis; CoreXY: x + y or x - y; an extruder).
+    pub kin: Kin,
     pub enable: Option<usize>,
     /// Index in the motion core's steppers.
     pub motion: usize,
@@ -180,7 +183,6 @@ pub struct TrsyncObj {
     pub steppers: Vec<usize>,
 }
 
-#[allow(dead_code)] // pwm and limits: for heater control (phase 2)
 pub struct HeaterObj {
     pub name: String,
     pub adc: usize,
@@ -190,6 +192,37 @@ pub struct HeaterObj {
     pub max_temp: f64,
     pub target: f64,
     pub last_temp: f64,
+    /// heaters.Heater's control and state (heaters.rs)
+    pub ctl: crate::heaters::HeaterCtl,
+}
+
+/// fan.py's settings (the motion core keeps its state).
+pub struct FanObj {
+    pub pwm: usize,
+    pub max_power: f64,
+    pub kick_start_time: f64,
+    pub off_below: f64,
+}
+
+/// extruder.PrinterExtruder's limits and ExtruderStepper's pressure advance.
+pub struct ExtruderCfg {
+    pub nozzle_diameter: f64,
+    pub filament_area: f64,
+    pub max_extrude_ratio: f64,
+    pub max_e_velocity: f64,
+    pub max_e_accel: f64,
+    pub max_e_dist: f64,
+    pub instant_corner_v: f64,
+    pub pressure_advance: f64,
+    pub smooth_time: f64,
+}
+
+/// input_shaper.InputShaperParams of one axis.
+#[derive(Clone)]
+pub struct ShaperAxis {
+    pub kind: String,
+    pub freq: f64,
+    pub damping_ratio: f64,
 }
 
 pub struct Rail {
@@ -237,9 +270,18 @@ pub struct Printer {
     pub endstops: Vec<EndstopObj>,
     pub trsyncs: Vec<TrsyncObj>,
     pub heaters: Vec<HeaterObj>,
-    pub fans: Vec<usize>,
+    pub fans: Vec<FanObj>,
     pub rails: Vec<Rail>,
     pub extruder_stepper: Option<usize>,
+    pub corexy: bool,
+    pub ext: Option<ExtruderCfg>,
+    /// [input_shaper]: x and y
+    pub shapers: Option<[ShaperAxis; 2]>,
+    /// Fan speeds waiting for the end of a move in the look-ahead (its tag).
+    pub move_callbacks: std::collections::HashMap<u32, Vec<(usize, f32)>>,
+    /// [gcode_arcs] resolution: G2/G3 accepted
+    pub arc_resolution: Option<f64>,
+    pub next_move_tag: u32,
     pub th: ToolheadPlan,
     // talking to motion
     pub to_motion: Sender<MotionIn>,
@@ -294,6 +336,12 @@ impl Printer {
             fans: Vec::new(),
             rails: Vec::new(),
             extruder_stepper: None,
+            corexy: false,
+            ext: None,
+            shapers: None,
+            move_callbacks: std::collections::HashMap::new(),
+            arc_resolution: None,
+            next_move_tag: 1,
             th: ToolheadPlan {
                 commanded_pos: [0; 4],
                 lim,
@@ -658,6 +706,8 @@ impl Printer {
                 }
                 "fan" => self.setup_fan(name)?,
                 "stepper_x" | "stepper_y" | "stepper_z" | "extruder" | "printer" | "mcu" | "board_pins" => {}
+                "input_shaper" => self.setup_input_shaper()?,
+                "gcode_arcs" => self.arc_resolution = Some(self.cfg.get_f64("gcode_arcs", "resolution", Some(1.))?),
                 "virtual_sdcard"
                 | "pause_resume"
                 | "display_status"
@@ -667,7 +717,6 @@ impl Printer {
                 | "save_variables"
                 | "exclude_object"
                 | "force_move"
-                | "gcode_arcs"
                 | "firmware_retraction"
                 | "skew_correction"
                 | "include" => {
@@ -684,28 +733,90 @@ impl Printer {
         }
         // the toolhead: kinematics, then the extruder
         let kin = self.cfg.get_str("printer", "kinematics")?;
-        if kin != "cartesian" {
-            return Err(format!(
-                "phase 1 of microklippy supports cartesian kinematics only, not '{kin}'"
-            ));
+        match kin.as_str() {
+            "cartesian" => {}
+            "corexy" => self.corexy = true,
+            _ => return Err(format!("microklippy supports cartesian and corexy kinematics, not '{kin}'")),
         }
         for (axis, n) in ["x", "y", "z"].iter().enumerate() {
             self.lookup_rail(&format!("stepper_{n}"), axis)?;
+        }
+        if self.corexy {
+            // corexy.py: each endstop stops both belts' steppers
+            let xs = self.rails[0].steppers.clone();
+            let ys = self.rails[1].steppers.clone();
+            let ex = self.rails[0].endstops[0].0;
+            let ey = self.rails[1].endstops[0].0;
+            let tx = self.endstops[ex].trsyncs[0];
+            let ty = self.endstops[ey].trsyncs[0];
+            self.trsyncs[tx].steppers.extend(ys);
+            self.trsyncs[ty].steppers.extend(xs);
         }
         if self.cfg.has_section("extruder") {
             self.setup_heater("extruder")?;
             let s = self.printer_stepper("extruder", 3)?;
             self.extruder_stepper = Some(s);
-            for k in [
-                "nozzle_diameter",
-                "filament_diameter",
-                "pressure_advance",
-                "max_extrude_only_distance",
-                "max_extrude_cross_section",
-            ] {
-                let _ = self.cfg.get("extruder", k);
-            }
+            self.setup_extruder()?;
         }
+        Ok(())
+    }
+
+    /// extruder.PrinterExtruder and ExtruderStepper's settings.
+    fn setup_extruder(&mut self) -> PResult<()> {
+        let sec = "extruder";
+        let nozzle = self.cfg.get_f64(sec, "nozzle_diameter", None)?;
+        let filament_diameter = self.cfg.get_f64(sec, "filament_diameter", None)?;
+        let filament_area = std::f64::consts::PI * (filament_diameter * 0.5).powi(2);
+        let def_max_cross_section = 4.0 * nozzle * nozzle;
+        let def_max_extrude_ratio = def_max_cross_section / filament_area;
+        let max_cross_section = self
+            .cfg
+            .get_f64(sec, "max_extrude_cross_section", Some(def_max_cross_section))?;
+        let (max_velocity, max_accel) = (self.th.max_velocity, self.th.max_accel);
+        let pressure_advance = self.cfg.get_f64(sec, "pressure_advance", Some(0.))?;
+        let smooth_time = self.cfg.get_f64(sec, "pressure_advance_smooth_time", Some(0.040))?;
+        if !(smooth_time > 0. && smooth_time <= 0.200) {
+            return Err("pressure_advance_smooth_time in [extruder] must be above 0 and at most 0.2".into());
+        }
+        self.ext = Some(ExtruderCfg {
+            nozzle_diameter: nozzle,
+            filament_area,
+            max_extrude_ratio: max_cross_section / filament_area,
+            max_e_velocity: self
+                .cfg
+                .get_f64(sec, "max_extrude_only_velocity", Some(max_velocity * def_max_extrude_ratio))?,
+            max_e_accel: self
+                .cfg
+                .get_f64(sec, "max_extrude_only_accel", Some(max_accel * def_max_extrude_ratio))?,
+            max_e_dist: self.cfg.get_f64(sec, "max_extrude_only_distance", Some(50.))?,
+            instant_corner_v: self.cfg.get_f64(sec, "instantaneous_corner_velocity", Some(1.))?,
+            pressure_advance,
+            smooth_time,
+        });
+        Ok(())
+    }
+
+    /// [input_shaper]: input_shaper.InputShaperParams for x and y.
+    fn setup_input_shaper(&mut self) -> PResult<()> {
+        let sec = "input_shaper";
+        let kind = self.cfg.get("input_shaper", "shaper_type").unwrap_or("mzv").to_lowercase();
+        let mut axes = Vec::new();
+        for a in ["x", "y"] {
+            let kind = self
+                .cfg
+                .get(sec, &format!("shaper_type_{a}"))
+                .map(|k| k.to_lowercase())
+                .unwrap_or(kind.clone());
+            if mkl_motion::itersolve::shaper(&kind, 50.0, 0.1).is_none() {
+                return Err(format!("Unsupported shaper type: {kind}"));
+            }
+            axes.push(ShaperAxis {
+                kind,
+                freq: self.cfg.get_f64(sec, &format!("shaper_freq_{a}"), Some(0.))?,
+                damping_ratio: self.cfg.get_f64(sec, &format!("damping_ratio_{a}"), Some(0.1))?,
+            });
+        }
+        self.shapers = Some([axes[0].clone(), axes[1].clone()]);
         Ok(())
     }
 
@@ -811,19 +922,7 @@ impl Printer {
             o.max_sample = a[0].max(a[1]);
             o.range_check_count = 4;
         }
-        for k in [
-            "min_extrude_temp",
-            "max_power",
-            "smooth_time",
-            "control",
-            "pid_kp",
-            "pid_ki",
-            "pid_kd",
-            "max_delta",
-            "gcode_id",
-        ] {
-            let _ = self.cfg.get(sec, k);
-        }
+        let ctl = crate::heaters::HeaterCtl::from_config(&mut self.cfg, sec, min_temp, max_temp)?;
         let heater_pin = self.cfg.get_str(sec, "heater_pin")?;
         let pwm = self.setup_pwm(&heater_pin)?;
         let cycle = self.cfg.get_f64(sec, "pwm_cycle_time", Some(0.100))?;
@@ -838,14 +937,15 @@ impl Printer {
             max_temp,
             target: 0.,
             last_temp: 0.,
+            ctl,
         });
         Ok(self.heaters.len() - 1)
     }
 
     fn setup_fan(&mut self, sec: &str) -> PResult<()> {
         let max_power = self.cfg.get_f64(sec, "max_power", Some(1.))?;
-        let _ = self.cfg.get_f64(sec, "kick_start_time", Some(0.1))?;
-        let _ = self.cfg.get_f64(sec, "off_below", Some(0.))?;
+        let kick_start_time = self.cfg.get_f64(sec, "kick_start_time", Some(0.1))?;
+        let off_below = self.cfg.get_f64(sec, "off_below", Some(0.))?;
         let cycle_time = self.cfg.get_f64(sec, "cycle_time", Some(0.010))?;
         let hardware = self.cfg.get_bool(sec, "hardware_pwm", Some(false))?.unwrap_or(false);
         let shutdown_speed = self.cfg.get_f64(sec, "shutdown_speed", Some(0.))?;
@@ -867,7 +967,12 @@ impl Printer {
         if self.cfg.get(sec, "enable_pin").is_some() {
             return Err("fan enable_pin is not supported yet".into());
         }
-        self.fans.push(pwm);
+        self.fans.push(FanObj {
+            pwm,
+            max_power,
+            kick_start_time,
+            off_below,
+        });
         Ok(())
     }
 
@@ -902,6 +1007,12 @@ impl Printer {
             steps_per_rotation: full_steps * microsteps,
             step_pulse_duration,
             axis,
+            kin: match (axis, self.corexy) {
+                (0, true) => Kin::CoreXyPlus,
+                (1, true) => Kin::CoreXyMinus,
+                (3, _) => Kin::Extruder { pa: 0.0, hst: 0.0 },
+                (a, _) => Kin::Axis(a),
+            },
             enable: None,
             motion: 0,
         });
@@ -1292,7 +1403,7 @@ impl Printer {
             let setup = StepperSetup {
                 board: m.board,
                 oid: s.oid,
-                axis: s.axis,
+                kin: s.kin,
                 rd_pm: mm64_to_pos(s.rotation_distance),
                 spr: s.steps_per_rotation,
                 invert_dir: s.invert_dir,
@@ -1300,6 +1411,58 @@ impl Printer {
                 enable: s.enable.and_then(|d| enable_index.get(&d).copied()),
             };
             let _ = self.to_motion.send(MotionIn::Cmd(ToMotion::AddStepper(setup)));
+        }
+        for f in &self.fans {
+            let p = &self.pwms[f.pwm];
+            let m = &self.mcus[p.mcu];
+            let setup = FanSetup {
+                board: m.board,
+                oid: p.oid.unwrap_or(0),
+                queue: p.queue,
+                pwm_max: p.pwm_max,
+                invert: p.invert,
+                max_power: f.max_power as f32,
+                off_below: f.off_below as f32,
+                kick_start: mkl_time::secs(f.kick_start_time),
+                last_clock: p.last_clock,
+            };
+            let _ = self.to_motion.send(MotionIn::Cmd(ToMotion::AddFan(setup)));
+        }
+        // klippy:connect: the pressure advance and the input shapers as configured
+        if let Some(e) = &self.ext {
+            let (pa, st) = (e.pressure_advance, e.smooth_time);
+            self.set_pressure_advance(pa, st);
+        }
+        if self.shapers.is_some() {
+            self.update_input_shaping();
+        }
+    }
+
+    /// _set_pressure_advance()
+    pub fn set_pressure_advance(&mut self, pa: f64, smooth_time: f64) {
+        self.flush_step_generation();
+        if let Some(e) = &mut self.ext {
+            e.pressure_advance = pa;
+            e.smooth_time = smooth_time;
+        }
+        self.motion(ToMotion::SetPressureAdvance {
+            pa: pa as f32,
+            smooth_time: smooth_time as f32,
+        });
+    }
+
+    /// input_shaper._update_input_shaping()
+    pub fn update_input_shaping(&mut self) {
+        self.flush_step_generation();
+        let Some(sh) = self.shapers.clone() else { return };
+        for (axis, a) in sh.iter().enumerate() {
+            let pulses = if a.freq == 0. {
+                mkl_motion::itersolve::Pulses::default()
+            } else {
+                let (am, t) = mkl_motion::itersolve::shaper(&a.kind, a.freq, a.damping_ratio).unwrap_or_default();
+                mkl_motion::itersolve::Pulses::new(&am, &t).unwrap_or_default()
+            };
+            self.motion(ToMotion::SetShaper { axis, pulses });
         }
     }
 
@@ -1351,9 +1514,15 @@ impl Printer {
         };
         let v = msg.int("value") as f64 * self.adcs[ai].inv_max_adc;
         self.adcs[ai].last_value = v;
-        for h in self.heaters.iter_mut() {
-            if h.adc == ai {
-                h.last_temp = h.sensor.calc_temp(v);
+        // the reading's time: next_clock less the report interval (MCU_adc._handle_analog_in_state)
+        let mcu = self.adcs[ai].mcu;
+        let next_clock = self.clock32_to_clock64(mcu, msg.int("next_clock") as u32);
+        let read_clock = next_clock.saturating_sub(self.adcs[ai].report_clock as u64);
+        let read_time = self.clock_to_print_time(mcu, read_clock);
+        for h in 0..self.heaters.len() {
+            if self.heaters[h].adc == ai {
+                let temp = self.heaters[h].sensor.calc_temp(v);
+                self.temperature_callback(h, read_time, temp);
             }
         }
     }

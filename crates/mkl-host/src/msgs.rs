@@ -17,7 +17,7 @@ pub enum Queue {
 }
 
 /// A planned move handed to motion, without its start time (motion places it).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PlannedMove {
     pub accel_t: f32,
     pub cruise_t: f32,
@@ -28,13 +28,38 @@ pub struct PlannedMove {
     pub cruise_v: f32,
     pub accel: f32,
     pub kinematic: bool,
+    /// The extruder's part (extruder.move()): it moves (axes_d[3] != 0), its start, its ratio
+    /// to the move's distance (axes_r[3]), and whether the toolhead moves in X or Y too (pressure
+    /// advance applies).
+    pub e_move: bool,
+    pub e_start: Pos,
+    pub e_r: f32,
+    pub e_with_xy: bool,
+    /// Fan speeds to set when the move ends (register_lookahead_callback): (fan, speed 0..1).
+    pub fans: Vec<(usize, f32)>,
+}
+
+/// A fan (fan.py with its MCU_pwm): the motion core sets its speed at a print time.
+#[derive(Debug, Clone)]
+pub struct FanSetup {
+    pub board: BoardId,
+    pub oid: u8,
+    pub queue: Queue,
+    /// cycle ticks: a full on_ticks
+    pub pwm_max: f64,
+    pub invert: bool,
+    pub max_power: f32,
+    pub off_below: f32,
+    pub kick_start: u64,
+    pub last_clock: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct StepperSetup {
     pub board: BoardId,
     pub oid: u8,
-    pub axis: usize,
+    /// Its kinematics (an extruder's steps come from the extruder's own queue).
+    pub kin: mkl_motion::itersolve::Kin,
     pub rd_pm: i64,
     pub spr: i64,
     pub invert_dir: bool,
@@ -87,6 +112,12 @@ pub enum ToMotion {
     },
     AddEnable(EnableSetup),
     AddStepper(StepperSetup),
+    AddFan(FanSetup),
+    /// A fan's speed (0..1) at the current print time.
+    FanSpeed {
+        fan: usize,
+        value: f32,
+    },
     /// The board's move queue size less the slots other objects reserve.
     SetMoveCount {
         board: BoardId,
@@ -113,6 +144,17 @@ pub enum ToMotion {
         moves: Vec<PlannedMove>,
         calc_print_time: bool,
         drip: bool,
+    },
+    /// input_shaper: an axis's shaper on every stepper that moves with it (after
+    /// flush_step_generation()); the step generation window follows.
+    SetShaper {
+        axis: usize,
+        pulses: mkl_motion::itersolve::Pulses,
+    },
+    /// The extruder's pressure advance (s) and smoothing time (s; 0: pressure advance off).
+    SetPressureAdvance {
+        pa: f32,
+        smooth_time: f32,
     },
     /// get_last_move_time()'s _calc_print_time() part.
     CalcPrintTime,

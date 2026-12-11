@@ -65,6 +65,11 @@ impl Printer {
                 cruise_v: m.cruise_v,
                 accel: m.accel,
                 kinematic: m.is_kinematic_move,
+                e_move: m.axes_d[3] != 0.0,
+                e_start: m.start_pos[3],
+                e_r: m.axes_r[3],
+                e_with_xy: m.axes_d[0] != 0.0 || m.axes_d[1] != 0.0,
+                fans: self.move_callbacks.remove(&m.tag).unwrap_or_default(),
             })
             .collect();
         self.motion(ToMotion::ProcessMoves {
@@ -166,10 +171,19 @@ impl Printer {
             self.check_move(&mut m)?;
         }
         if m.axes_d[3] != 0.0 {
-            return Err("extrusion is not supported yet".into());
+            self.extruder_check_move(&mut m)?;
         }
+        m.tag = self.next_move_tag;
+        self.next_move_tag = self.next_move_tag.wrapping_add(1).max(1);
         self.th.commanded_pos = m.end_pos;
-        let v2 = m.max_cruise_v2;
+        // the extruder's junction limit (extruder.calc_junction())
+        let v2 = match (self.th.lookahead.queue.last(), &self.ext) {
+            (Some(prev), Some(e)) if m.axes_r[3] != prev.axes_r[3] => {
+                let v = e.instant_corner_v as f32 / (m.axes_r[3] - prev.axes_r[3]).abs();
+                v * v
+            }
+            _ => m.max_cruise_v2,
+        };
         let done = self.th.lookahead.add_move(m, v2);
         self.process_moves(done);
         let pt = self.shared.lock().unwrap().print_time;
@@ -177,6 +191,58 @@ impl Printer {
             self.check_pause();
         }
         Ok(())
+    }
+
+    /// extruder.check_move(): heat, extrude-only limits and the cross-section limit.
+    fn extruder_check_move(&self, m: &mut Move) -> PResult<()> {
+        let Some(e) = &self.ext else {
+            return Err("Extrude when no extruder present".into());
+        };
+        let axis_r = m.axes_r[3] as f64;
+        if !self.can_extrude() {
+            return Err("Extrude below minimum temp\nSee the 'min_extrude_temp' config option for details".into());
+        }
+        if (m.axes_d[0] == 0.0 && m.axes_d[1] == 0.0) || axis_r < 0. {
+            if (m.axes_d[3] as f64).abs() > e.max_e_dist {
+                return Err(format!(
+                    "Extrude only move too long ({:.3}mm vs {:.3}mm)\nSee the 'max_extrude_only_distance' config option for details",
+                    m.axes_d[3], e.max_e_dist
+                ));
+            }
+            let inv = 1. / axis_r.abs();
+            m.limit_speed((e.max_e_velocity * inv) as f32, (e.max_e_accel * inv) as f32);
+        } else if axis_r > e.max_extrude_ratio {
+            if (m.axes_d[3] as f64) <= e.nozzle_diameter * e.max_extrude_ratio {
+                return Ok(());
+            }
+            return Err(format!(
+                "Move exceeds maximum extrusion ({:.3}mm^2 vs {:.3}mm^2)\nSee the 'max_extrude_cross_section' config option for details",
+                axis_r * e.filament_area,
+                e.max_extrude_ratio * e.filament_area
+            ));
+        }
+        Ok(())
+    }
+
+    /// register_lookahead_callback() for a fan's speed: when the look-ahead's last move ends,
+    /// or now when it is empty.
+    pub fn fan_at_last_move(&mut self, fan: usize, value: f32) {
+        match self.th.lookahead.queue.last() {
+            Some(m) => self.move_callbacks.entry(m.tag).or_default().push((fan, value)),
+            None => {
+                let _ = self.get_last_move_time();
+                self.motion(ToMotion::FanSpeed { fan, value });
+            }
+        }
+    }
+
+    /// SET_VELOCITY_LIMIT: the limits new moves are planned with (_calc_junction_deviation()).
+    pub fn set_velocity_limit(&mut self, velocity: f64, accel: f64, scv: f64, min_cruise_ratio: f64) {
+        self.th.max_velocity = velocity;
+        self.th.max_accel = accel;
+        self.th.square_corner_velocity = scv;
+        self.th.min_cruise_ratio = min_cruise_ratio;
+        self.th.lim = mkl_motion::lookahead::Limits::new(velocity as f32, accel as f32, scv as f32, min_cruise_ratio as f32);
     }
 
     pub fn dwell(&mut self, delay: u64) {
@@ -462,8 +528,9 @@ impl Printer {
             let mut max_steps: f64 = 0.;
             for &ti in &self.endstops[*e].trsyncs {
                 for &s in &self.trsyncs[ti].steppers {
-                    let ax = self.steppers[s].axis;
-                    max_steps = max_steps.max(pos_mm(startpos[ax] - movepos[ax]).abs() / self.steppers[s].step_dist());
+                    let k = self.steppers[s].kin;
+                    let c = |p: [Pos; 4]| k.from_coord([p[0], p[1], p[2]]);
+                    max_steps = max_steps.max(pos_mm(c(startpos) - c(movepos)).abs() / self.steppers[s].step_dist());
                 }
             }
             let rest_time = if max_steps <= 0. { 0.001 } else { move_t / max_steps };
@@ -506,13 +573,23 @@ impl Printer {
         let over: Vec<(usize, i64)> = sps.iter().map(|sp| (sp.stepper, sp.halt_pos - sp.trig_pos)).collect();
         if over.iter().any(|(_, o)| *o != 0) {
             self.set_position(movepos, &[]);
-            // calc_toolhead_pos(halt_kin_spos, over_steps)
-            let mut pos = self.th.commanded_pos;
-            for &(s, o) in &over {
+            // calc_toolhead_pos(halt_kin_spos, over_steps): every kinematic stepper's position
+            // with its overshoot, back to the toolhead's
+            let mut kin_spos = [0i64; 3];
+            let kin_steppers: Vec<usize> = self.rails.iter().flat_map(|r| r.steppers.clone()).collect();
+            for s in kin_steppers {
                 let st = self.stepper_state(s, 0);
-                let ax = self.steppers[s].axis;
+                let o = over.iter().find(|(x, _)| *x == s).map(|(_, o)| *o).unwrap_or(0);
                 let dist = (o as i128 * self.steppers[s].rd_pm() as i128 / self.steppers[s].steps_per_rotation as i128) as i64;
-                pos[ax] = st.commanded_pos + dist;
+                kin_spos[self.steppers[s].axis] = st.commanded_pos + dist;
+            }
+            let mut pos = self.th.commanded_pos;
+            if self.corexy {
+                pos[0] = (kin_spos[0] + kin_spos[1]) / 2;
+                pos[1] = (kin_spos[0] - kin_spos[1]) / 2;
+                pos[2] = kin_spos[2];
+            } else {
+                pos[..3].copy_from_slice(&kin_spos);
             }
             haltpos = pos;
         }

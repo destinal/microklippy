@@ -10,6 +10,7 @@
 
 mod clock;
 mod gcode;
+mod heaters;
 mod motion;
 mod msgs;
 mod port;
@@ -31,6 +32,7 @@ const USAGE: &str = "usage: microklippy PRINTER.CFG [options]
                        unix:PATH (a Unix socket), tcp:HOST:PORT, or a device
   --log FILE           every message on the lines, decoded, to FILE
   -c COMMAND           a G-code command to run once ready (may be repeated)
+  --file FILE          then print FILE (G-code), as virtual_sdcard does: line by line, stopping at an error
   --stdin              then read G-code lines from standard input
   --exit               leave once the commands have run (the default without --stdin)
 ";
@@ -43,6 +45,7 @@ fn main() {
     let mut log_path = None;
     let mut commands = Vec::new();
     let mut use_stdin = false;
+    let mut file = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -65,6 +68,10 @@ fn main() {
                 }
             }
             "--stdin" => use_stdin = true,
+            "--file" => {
+                i += 1;
+                file = args.get(i).cloned();
+            }
             "--exit" => {}
             "-h" | "--help" => {
                 print!("{USAGE}");
@@ -82,7 +89,7 @@ fn main() {
         eprint!("{USAGE}");
         std::process::exit(2);
     };
-    if let Err(e) = run(&cfg_path, &serial, log_path.as_deref(), &commands, use_stdin) {
+    if let Err(e) = run(&cfg_path, &serial, log_path.as_deref(), &commands, file.as_deref(), use_stdin) {
         eprintln!("microklippy: {e}");
         std::process::exit(1);
     }
@@ -105,6 +112,7 @@ fn run(
     serial: &[(String, String)],
     log_path: Option<&str>,
     commands: &[String],
+    file: Option<&str>,
     use_stdin: bool,
 ) -> Result<(), String> {
     let cfg = read_config(cfg_path)?;
@@ -156,6 +164,31 @@ fn run(
         };
         for c in commands {
             run_line(&mut printer, &mut gm, c);
+        }
+        if let Some(f) = file {
+            let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
+            let t0 = now();
+            let mut n = 0;
+            for (k, line) in text.lines().enumerate() {
+                match printer.run_gcode(&mut gm, line) {
+                    Ok(s) => {
+                        if !s.is_empty() {
+                            println!("{s}");
+                        }
+                    }
+                    Err(e) => {
+                        println!("!! {f}:{}: {e}", k + 1);
+                        break;
+                    }
+                }
+                n += 1;
+            }
+            printer.wait_moves();
+            println!(
+                "printed {f}: {n} lines in {:.1} s, print_stall={}",
+                (now() - t0) as f64 / 1e9,
+                printer.th.print_stall
+            );
         }
         if use_stdin {
             let (ltx, lrx) = channel::<String>();
