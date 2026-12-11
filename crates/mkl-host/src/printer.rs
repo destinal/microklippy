@@ -369,6 +369,12 @@ pub struct Printer {
     pub motors_on: std::collections::BTreeSet<usize>,
     /// [bed_mesh] (its move transform is gcode_move's when present)
     pub bed_mesh: Option<Box<crate::bed_mesh::BedMesh>>,
+    /// [virtual_sdcard]
+    pub vsd: Option<Box<crate::vsd::VirtualSd>>,
+    /// [exclude_object]
+    pub exclude: Option<Box<crate::exclude_object::ExcludeObject>>,
+    /// tuning_tower (always loaded, as Klippy's toolhead does)
+    pub tuning: crate::tuning_tower::TuningTower,
     pub manual_probe: Option<crate::manual_probe::ManualProbe>,
     /// configfile's autosave: options staged for SAVE_CONFIG, by section (status_save_pending)
     pub cfg_pending: Vec<(String, Vec<(String, String)>)>,
@@ -460,6 +466,9 @@ impl Printer {
             prtouch: None,
             motors_on: std::collections::BTreeSet::new(),
             bed_mesh: None,
+            vsd: None,
+            exclude: None,
+            tuning: Default::default(),
             manual_probe: None,
             cfg_pending: Vec::new(),
             cfg_remove_sections: Vec::new(),
@@ -973,6 +982,7 @@ impl Printer {
             self.setup_extruder()?;
         }
         self.register_core_commands()?;
+        self.load_tuning_tower()?;
         self.register_configfile_commands()?;
         self.register_heater_commands()?;
         self.macros_connect()?;
@@ -1036,13 +1046,9 @@ impl Printer {
             ("input_shaper", false) => self.setup_input_shaper()?,
             ("gcode_arcs", false) => self.arc_resolution = Some(self.cfg.get_f64("gcode_arcs", "resolution", Some(1.))?),
             ("display_status", false) => self.load_display_status()?,
-            ("virtual_sdcard", false) => {
-                self.obj.vsd_path = Some(self.cfg.get_str(name, "path")?);
-                let _ = self.cfg.get(name, "on_error_gcode");
-                self.load_print_stats()?;
-            }
+            ("virtual_sdcard", false) => self.load_virtual_sdcard(name)?,
             ("pause_resume", false) => self.load_pause_resume(name)?,
-            ("exclude_object", false) => self.obj.has_exclude_object = true,
+            ("exclude_object", false) => self.load_exclude_object()?,
             ("custom_macro", false) if self.profile.creality => self.load_custom_macro(name)?,
             ("fan_feedback", false) if self.profile.creality => self.load_fan_feedback(name)?,
             ("bl24c16f", _) if self.profile.creality => self.load_bl24c16f(name)?,
@@ -1066,17 +1072,6 @@ impl Printer {
         format!("Section [{name}] needs the module {module}, which microklippy does not have yet")
     }
 
-    /// print_stats (loaded by virtual_sdcard and others).
-    fn load_print_stats(&mut self) -> PResult<()> {
-        if self.obj.print_stats.is_none() {
-            self.obj.print_stats = Some(crate::objects::PrintStats {
-                state: "standby".into(),
-                ..Default::default()
-            });
-        }
-        Ok(())
-    }
-
     fn load_display_status(&mut self) -> PResult<()> {
         self.obj.display_status = Some(crate::objects::DisplayStatus::default());
         self.register_command("M117", |p, g| {
@@ -1086,11 +1081,18 @@ impl Printer {
             }
             Ok(())
         }, false, None)?;
+        self.register_command("SET_DISPLAY_TEXT", |p, g| {
+            let msg = g.get_raw("MSG").map(|s| s.to_string());
+            if let Some(d) = p.obj.display_status.as_mut() {
+                d.message = msg;
+            }
+            Ok(())
+        }, false, Some("Set or clear the display message"))?;
         self.register_command("M73", |p, g| {
             if let Some(v) = g.get_opt_float(p, "P")? {
                 if let Some(d) = p.obj.display_status.as_mut() {
                     d.progress = Some((v / 100.).clamp(0., 1.));
-                    d.expire_progress = now() + 60 * HOST_HZ;
+                    d.expire_progress = now() + 5 * HOST_HZ;
                 }
             }
             Ok(())

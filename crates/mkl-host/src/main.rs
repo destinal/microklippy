@@ -13,6 +13,7 @@ mod bed_mesh;
 mod clock;
 mod configfile;
 mod creality;
+mod exclude_object;
 mod gcode;
 mod gcode_move;
 mod heaters;
@@ -33,6 +34,8 @@ mod prtouch_cal;
 mod status;
 mod tmc;
 mod tmc_regs;
+mod tuning_tower;
+mod vsd;
 mod toolhead;
 mod wirelog;
 

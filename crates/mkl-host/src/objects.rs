@@ -164,6 +164,14 @@ pub struct PrintStats {
     pub power_loss: i64,
     /// an int until the first Z move sets a float, as Creality's print_stats has it
     pub z_pos: Value,
+    /// seconds of the host's monotonic clock
+    pub print_start_time: Option<f64>,
+    pub last_pause_time: Option<f64>,
+    pub prev_pause_duration: f64,
+    pub last_epos: f64,
+    pub init_duration: f64,
+    pub info_total_layer: Option<i64>,
+    pub info_current_layer: Option<i64>,
 }
 
 #[derive(Default)]
@@ -193,6 +201,8 @@ pub struct Objects {
     /// heaters' available_sensors: sensors in the order they were set up
     pub sensor_order: Vec<String>,
     pub pause_command_sent: bool,
+    /// pause_resume's sd_paused: the pause stopped the file being printed
+    pub sd_paused: bool,
 }
 
 fn secs(t: u64) -> f64 {
@@ -855,56 +865,29 @@ impl Printer {
                 let pt = if i.state == "Printing" { secs(eventtime.saturating_sub(i.last_print_start)) } else { 0. };
                 Value::dict(vec![("state", Value::from(i.state.as_str())), ("printing_time", Value::Float(pt))])
             }),
-            "print_stats" => self.obj.print_stats.as_ref().map(|s| {
-                let mut items = vec![
-                    ("filename", Value::from(s.filename.as_str())),
-                    ("total_duration", Value::Float(s.total_duration)),
-                    ("print_duration", Value::Float(s.print_duration)),
-                    ("filament_used", Value::Float(s.filament_used)),
-                    ("state", Value::from(s.state.as_str())),
-                    ("message", Value::from(s.message.as_str())),
-                    ("info", Value::dict(vec![("total_layer", Value::None), ("current_layer", Value::None)])),
-                ];
-                if self.profile.creality {
-                    items.push(("power_loss", Value::Int(s.power_loss)));
-                    items.push(("z_pos", if s.z_pos.is_undefined() { Value::Int(0) } else { s.z_pos.clone() }));
-                }
-                Value::dict(items)
-            }),
-            "virtual_sdcard" => self.obj.vsd_path.as_ref().map(|_| {
-                let mut items = vec![
-                    ("file_path", Value::None),
-                    ("progress", Value::Float(0.)),
-                    ("is_active", Value::Bool(false)),
-                    ("file_position", Value::Int(0)),
-                    ("file_size", Value::Int(0)),
-                ];
-                if self.profile.creality {
-                    items.push(("first_layer_stop", Value::Bool(false)));
-                    items.push(("layer", Value::Int(0)));
-                    items.push(("layer_count", Value::Int(0)));
-                    items.push(("run_dis", Value::Float(0.)));
-                }
-                Value::dict(items)
-            }),
+            "print_stats" => self.print_stats_status(eventtime),
+            "virtual_sdcard" => self.vsd_status(),
             "pause_resume" => self.obj.pause_resume.map(|p| Value::dict(vec![("is_paused", Value::Bool(p))])),
             "display_status" => {
-                let progress = self.obj.display_status.as_ref()?.progress;
+                let mut progress = self.obj.display_status.as_ref()?.progress;
                 let message = self.obj.display_status.as_ref()?.message.clone();
+                if progress.is_some() && eventtime > self.obj.display_status.as_ref()?.expire_progress {
+                    let printing = self.obj.idle.as_ref().is_some_and(|i| i.state == "Printing");
+                    if !printing {
+                        self.obj.display_status.as_mut()?.progress = None;
+                        progress = None;
+                    }
+                }
                 let progress = match progress {
                     Some(p) => p,
-                    None => 0.,
+                    None => self.vsd_progress(),
                 };
                 Some(Value::dict(vec![
                     ("progress", Value::Float(progress)),
                     ("message", message.map(Value::from).unwrap_or(Value::None)),
                 ]))
             }
-            "exclude_object" if self.obj.has_exclude_object => Some(Value::dict(vec![
-                ("objects", Value::from(Vec::<Value>::new())),
-                ("excluded_objects", Value::from(Vec::<Value>::new())),
-                ("current_object", Value::None),
-            ])),
+            "exclude_object" if self.obj.has_exclude_object => self.exclude_object_status(),
             _ => None,
         }
     }
@@ -980,12 +963,33 @@ impl Printer {
         Ok(())
     }
 
-    /// send_pause_command(): the print from the virtual SD card pauses (stage 4), else the host is told.
+    /// send_pause_command(): the print from the virtual SD card pauses, else the host is told.
     pub fn send_pause_command(&mut self) {
         if !self.obj.pause_command_sent {
-            self.respond_info("action:paused", true);
+            if self.vsd_is_active() {
+                self.obj.sd_paused = true;
+                self.vsd_do_pause();
+            } else {
+                self.obj.sd_paused = false;
+                self.respond_info("action:paused", true);
+            }
             self.obj.pause_command_sent = true;
         }
+    }
+
+    /// send_resume_command()
+    fn send_resume_command(&mut self) -> PResult<()> {
+        if self.obj.sd_paused {
+            if let Some(v) = self.vsd.as_mut() {
+                v.do_resume_status = true;
+            }
+            self.vsd_do_resume()?;
+            self.obj.sd_paused = false;
+        } else {
+            self.respond_info("action:resumed", true);
+        }
+        self.obj.pause_command_sent = false;
+        Ok(())
     }
 }
 
@@ -1012,8 +1016,7 @@ fn cmd_resume(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     }
     let velocity = g.get_float(p, "VELOCITY", Some(p.obj.recover_velocity))?;
     p.run_script(&format!("RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED={velocity:.4}"))?;
-    p.respond_info("action:resumed", true);
-    p.obj.pause_command_sent = false;
+    p.send_resume_command()?;
     p.obj.pause_resume = Some(false);
     if p.profile.creality {
         let path = format!("{}/print_file_name.json", crate::creality::USERDATA);
@@ -1029,7 +1032,11 @@ fn cmd_resume(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
 }
 
 fn cmd_cancel_print(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
-    p.respond_info("action:cancel", true);
+    if p.vsd_is_active() || p.obj.sd_paused {
+        p.vsd_do_cancel();
+    } else {
+        p.respond_info("action:cancel", true);
+    }
     p.obj.pause_resume = Some(false);
     p.obj.pause_command_sent = false;
     if p.profile.creality {

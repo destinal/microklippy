@@ -163,6 +163,7 @@ impl Printer {
 
     /// toolhead.move()
     pub fn move_to(&mut self, newpos: [Pos; 4], speed: f64) -> PResult<()> {
+        self.record_z_pos(pos_mm(newpos[2]));
         let mut m = Move::new(&self.th.lim, self.th.commanded_pos, newpos, speed as f32);
         if m.move_d == 0.0 {
             return Ok(());

@@ -359,7 +359,10 @@ fn cmd_z_offset_apply_probe(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     let pr = p.pr_mut();
     pr.z_offset_calibrate = new;
     pr.z_offset_change_flag = true;
-    // record_gcode_offset_when_printing(): with the print's state file (stage 4)
+    // record_gcode_offset_when_printing(): kept for a power-loss resume
+    if p.profile.creality && p.is_printing() {
+        p.print_file_name_set("SET_GCODE_OFFSET", serde_json::json!(new));
+    }
     Ok(())
 }
 

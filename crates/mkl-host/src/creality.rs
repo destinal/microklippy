@@ -238,7 +238,13 @@ impl Printer {
                 let v = self.mcus.first().and_then(|m| m.dict.constants.get("software_version").cloned()).unwrap_or_default();
                 dict(vec![("software_version", Value::from(v.trim_matches('"')))])
             }
-            "pause_resume/set_print_first_layer" if pr => dict(vec![("state", Value::from("success"))]),
+            "pause_resume/set_print_first_layer" if pr => {
+                if let Some(v) = self.vsd.as_mut() {
+                    v.first_layer_stop = false;
+                    v.print_first_layer = false;
+                }
+                dict(vec![("state", Value::from("success"))])
+            }
             "pause_resume/check_continue_print_state" if pr => self.check_continue_print_state(),
             "pause_resume/cancel_continue_print" if pr => {
                 let _ = std::fs::remove_file(format!("{USERDATA}/print_file_name.json"));
@@ -539,7 +545,7 @@ fn hexbytes(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn is_truthy(j: &serde_json::Value) -> bool {
+pub fn is_truthy(j: &serde_json::Value) -> bool {
     match j {
         serde_json::Value::Null => false,
         serde_json::Value::Bool(b) => *b,
@@ -577,6 +583,11 @@ pub fn find_key(msg: &str) -> Option<String> {
 /// tool.reportInformation(): pipe.json for Creality's cloud program, in a thread, only when
 /// Creality's cloud answers a ping (as their tool.py does).
 pub fn report_information(code: &str) {
+    report_information_data(code, serde_json::json!({}));
+}
+
+/// reportInformation(msg, data): the same, with the data Creality's cloud program gets.
+pub fn report_information_data(code: &str, data: serde_json::Value) {
     let code = code.to_string();
     let _ = std::thread::Builder::new().name("report".into()).spawn(move || {
         let path = format!("{USERDATA}/pipe.json");
@@ -602,7 +613,9 @@ pub fn report_information(code: &str) {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
-            let body = format!(r#"{{"reqId": "{ms}", "dn": "00000000000000", "code": "{code}", "data": {{}}}}"#);
+            let body = crate::klippy::py_json_dumps(&serde_json::json!({
+                "reqId": ms.to_string(), "dn": "00000000000000", "code": code, "data": data
+            }));
             let _ = std::fs::write(&path, body);
         }
     });

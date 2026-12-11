@@ -431,7 +431,14 @@ impl Printer {
                 params,
                 arg: 0,
             };
-            if let Err(e) = self.dispatch(&mut g) {
+            let r = self.dispatch(&mut g);
+            if self.profile.creality
+                && r.is_ok()
+                && (line.starts_with("EXCLUDE_OBJECT_DEFINE") || line.starts_with("EXCLUDE_OBJECT NAME"))
+            {
+                crate::exclude_object::record_exclude_object_info(line);
+            }
+            if let Err(e) = r {
                 self.respond_error(&e);
                 // gcode:command_error's handlers: gcode_move's, then the probe's
                 self.reset_last_position();
@@ -584,6 +591,7 @@ impl Printer {
     pub fn respond_error(&mut self, msg: &str) {
         klog!("{msg}");
         if self.profile.creality {
+            self.vsd_note_error_response(msg);
             self.creality_report_error(msg);
         }
         let lines: Vec<&str> = msg.trim().split('\n').collect();
@@ -643,6 +651,9 @@ impl Printer {
         self.register_command("SAVE_GCODE_STATE", cmd_save_gcode_state, false, Some("Save G-Code coordinate state"))?;
         self.register_command("RESTORE_GCODE_STATE", cmd_restore_gcode_state, false, Some("Restore a previously saved G-Code state"))?;
         self.register_command("GET_POSITION", cmd_get_position, false, Some("Return information on the current location of the toolhead"))?;
+        if self.profile.creality {
+            self.register_command("SET_POSITION", cmd_set_position, true, Some("SET_POSITION information on the current location of the toolhead"))?;
+        }
         // homing: rails with endstops of their own (sensorless and probe homing come in stage 2)
         if self.rails.len() == 3 && (self.rails.iter().all(|r| !r.endstops.is_empty()) || self.cfg.has_section("prtouch_v2")) {
             self.register_command("G28", crate::homing::cmd_g28, false, None)?;
@@ -705,6 +716,23 @@ impl Printer {
 
     /// position_with_transform(): bed_mesh's get_position when it set the move transform.
     fn gm_position_from_toolhead(&mut self) -> [Pos; 4] {
+        let p = self.gm_below_tuning_position();
+        if self.tuning.active {
+            self.tuning_set_last_position(p);
+        }
+        p
+    }
+
+    /// The position of the chain below tuning_tower: exclude_object's when it is in the chain.
+    pub fn gm_below_tuning_position(&mut self) -> [Pos; 4] {
+        if let Some(p) = self.exclude_get_position() {
+            return p;
+        }
+        self.gm_next_position()
+    }
+
+    /// The position of the transform below exclude_object: bed_mesh's, else the toolhead's.
+    pub fn gm_next_position(&mut self) -> [Pos; 4] {
         if self.bed_mesh.is_some() {
             return self.bed_mesh_get_position();
         }
@@ -713,6 +741,13 @@ impl Printer {
 
     /// move_with_transform(): bed_mesh's move when it set the move transform, else the toolhead's.
     pub fn gm_move_with_transform(&mut self, pos: [Pos; 4], speed: f64) -> PResult<()> {
+        self.tuning_move(pos)?;
+        let pos = match self.exclude_move(pos) {
+            Some(Some(p)) => p,
+            // inside an excluded object: the move is left out
+            Some(None) => return Ok(()),
+            None => pos,
+        };
         if self.bed_mesh.is_some() {
             return self.bed_mesh_move(pos, speed);
         }
@@ -962,6 +997,21 @@ fn cmd_m220(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let v = g.get_float_lim(p, "S", Some(100.), None, None, Some(0.), None)? / (60. * 100.);
     p.gm.speed = p.gm.speed / p.gm.speed_factor * v;
     p.gm.speed_factor = v;
+    // Creality: SAVE=1 keeps the speed for the print after a power loss
+    if p.profile.creality && p.vsd.is_some() {
+        let r = (|| -> PResult<()> {
+            let save = g.get(p, "SAVE", Some("0"))?.parse::<i64>().map_err(|e| e.to_string())?;
+            let s = g.get_float_lim(p, "S", Some(100.), None, None, Some(0.), None)? as i64;
+            if save == 1 {
+                let j = serde_json::json!({"speed_mode": 1, "value": s});
+                std::fs::write(format!("{}/speed_mode.json", crate::creality::USERDATA), crate::klippy::py_json_dumps(&j)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            klog!("cmd_M220 err {e}");
+        }
+    }
     Ok(())
 }
 
@@ -971,6 +1021,20 @@ fn cmd_m221(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let e_value = (last_e - p.gm.base_position[3]) as f64 / p.gm.extrude_factor;
     p.gm.base_position[3] = last_e - (e_value * new) as Pos;
     p.gm.extrude_factor = new;
+    if p.profile.creality && p.vsd.is_some() {
+        let r = (|| -> PResult<()> {
+            let save = g.get(p, "SAVE", Some("0"))?.parse::<i64>().map_err(|e| e.to_string())?;
+            let s = g.get_float_lim(p, "S", Some(100.), None, None, Some(0.), None)? as i64;
+            if save == 1 {
+                let j = serde_json::json!({"value": s});
+                std::fs::write(format!("{}/flow_rate.json", crate::creality::USERDATA), crate::klippy::py_json_dumps(&j)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            klog!("cmd_M221 err {e}");
+        }
+    }
     Ok(())
 }
 
@@ -1044,6 +1108,23 @@ fn cmd_restore_gcode_state(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         p.gm.last_position = pos;
         p.gm_move_with_transform(pos, speed)?;
     }
+    Ok(())
+}
+
+/// Creality's SET_POSITION: the toolhead's position set, Z counted as homed.
+fn cmd_set_position(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let pos = p.th.commanded_pos;
+    let mut new = pos;
+    for (i, a) in ["X", "Y", "Z", "E"].iter().enumerate() {
+        let v = g.get_float(p, a, Some(crate::toolhead::pos_mm(pos[i])))?;
+        new[i] = mm64_to_pos(v);
+    }
+    p.set_position(new, &[2]);
+    p.reset_last_position();
+    let q = p.th.commanded_pos;
+    let f = |i: usize| crate::vsd::py_float(crate::toolhead::pos_mm(q[i]));
+    let msg = format!("toolhead get_position X:{}, Y:{}, Z:{}, E:{}", f(0), f(1), f(2), f(3));
+    p.respond_info(&msg, true);
     Ok(())
 }
 
@@ -1141,6 +1222,15 @@ fn cmd_m204(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let l = (p.th.max_velocity, accel, p.th.square_corner_velocity);
     let mcr = 1. - (p.th.max_accel_to_decel / accel).min(1.);
     p.set_velocity_limit(l.0, l.1, l.2, mcr);
+    let cmd = match g.get_opt_float(p, "S")? {
+        Some(_) => format!("M204 S{}", crate::vsd::py_float(accel)),
+        None => format!(
+            "M204 P{} T{}",
+            crate::vsd::py_float(g.get_opt_float(p, "P")?.unwrap_or(0.)),
+            crate::vsd::py_float(g.get_opt_float(p, "T")?.unwrap_or(0.))
+        ),
+    };
+    p.vsd_note_m204(&cmd);
     Ok(())
 }
 
@@ -1154,6 +1244,7 @@ fn cmd_set_pressure_advance(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     p.set_pressure_advance(pa, st);
     let msg = format!("pressure_advance: {pa:.6}\npressure_advance_smooth_time: {st:.6}");
     p.respond_info(&msg, true);
+    p.vsd_note_pressure_advance(pa, st);
     Ok(())
 }
 

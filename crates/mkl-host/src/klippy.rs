@@ -209,6 +209,7 @@ impl Printer {
             self.shutdown = Some(msg.to_string());
         }
         self.end_lease("a shutdown");
+        self.vsd_handle_shutdown();
         self.kx.is_printer_ready = false;
         // the MCUs stop (emergency_stop), the heaters drop
         for m in 0..self.mcus.len() {
@@ -706,6 +707,9 @@ impl Printer {
     pub fn main_loop(&mut self) -> ExitReason {
         while self.kx.exit.is_none() {
             if self.run_pending() {
+                continue;
+            }
+            if self.sd_work() {
                 continue;
             }
             let _ = self.wait_for(ms(100), |p, _| (p.kx.exit.is_some() || !p.kx.pending.is_empty()).then_some(()));
