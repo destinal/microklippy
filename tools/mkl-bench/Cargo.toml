@@ -1,0 +1,27 @@
+[package]
+name = "mkl-bench"
+description = "What microklippy's step generation and compression cost, per step: timed on the desktop, counted instruction by instruction on the boards' processors (under QEMU)"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+mkl-motion = { path = "../../crates/mkl-motion" }
+mkl-time = { path = "../../crates/mkl-time" }
+libm = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = 1
+
+[profile.dev]
+panic = "abort"
+
+[workspace]
+
+[features]
+pa-absolute-form = ["mkl-motion/pa-absolute-form"]
