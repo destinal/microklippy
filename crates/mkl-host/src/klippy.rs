@@ -696,6 +696,9 @@ impl Printer {
     /// Handles what came in without a waiter (API requests), runs the timers.
     pub fn poll_events(&mut self) {
         self.run_timers();
+        if !self.tmc.enable_pending.is_empty() && !self.tmc.uarts.iter().any(|u| u.busy) {
+            self.tmc_run_enables();
+        }
     }
 
     /// The main loop: until an exit is requested, run waiting scripts and let time pass.

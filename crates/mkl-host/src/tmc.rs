@@ -1,0 +1,661 @@
+// TMC2209 drivers over the MCU's bit-banged UART: the register set-up at
+// connect and at each motor enable, run and hold currents, the error checks,
+// StallGuard homing through the driver's DIAG pin (the virtual endstop), and
+// SET_TMC_CURRENT, SET_TMC_FIELD, INIT_TMC, DUMP_TMC.
+//
+// Follows Klipper's klippy/extras/tmc.py, tmc_uart.py, tmc2130.py (its
+// current helper), tmc2208.py and tmc2209.py (Copyright (C) 2018-2021 Kevin
+// O'Connor <kevin@koconnor.net>), GPLv3, with Creality's error keys in the
+// creality-k1 profile.
+
+use crate::gcode::GCmd;
+use crate::klippy::NEVER;
+use crate::klog;
+use crate::msgs::Queue;
+use crate::printer::{PResult, Printer};
+use crate::tmc_regs::{self, Fields};
+use mkl_jinja::Value;
+use mkl_time::{ms, HOST_HZ};
+
+const MAX_CURRENT: f64 = 2.0;
+const TMC_FREQUENCY: f64 = 12_000_000.;
+const TMC_BAUD_RATE: f64 = 40000.;
+
+/// A UART line on an MCU (MCU_TMC_uart_bitbang), shared by the drivers on its pins.
+pub struct TmcUart {
+    pub mcu: usize,
+    pub rx_pin: String,
+    pub tx_pin: String,
+    pub pullup: i32,
+    pub oid: u8,
+    pub queue: Queue,
+    pub busy: bool,
+}
+
+pub struct TmcDriver {
+    /// "stepper_x"
+    pub stepper_name: String,
+    pub section: String,
+    pub uart: usize,
+    pub addr: u8,
+    pub fields: Fields,
+    pub sense_resistor: f64,
+    pub req_hold_current: f64,
+    pub ifcnt: Option<u32>,
+    pub diag_pin: Option<String>,
+    /// virtual enable (shared enable line): toff restored on enable
+    pub toff: Option<i64>,
+    pub en_pwm: bool,
+    pub pwmthrs: i64,
+    pub checking: bool,
+    pub drv_status: Option<u32>,
+    pub phase_offset: Option<i64>,
+    pub step_both_edge: bool,
+}
+
+#[derive(Default)]
+pub struct Tmc {
+    pub uarts: Vec<TmcUart>,
+    pub drivers: Vec<TmcDriver>,
+    /// drivers whose motor was enabled and wait for their register set-up
+    pub enable_pending: Vec<usize>,
+}
+
+fn calc_current_bits(sense: f64, current: f64, vsense: bool) -> i64 {
+    let r = sense + 0.020;
+    let vref = if vsense { 0.18 } else { 0.32 };
+    let cs = (32. * r * current * 2f64.sqrt() / vref + 0.5) as i64 - 1;
+    cs.clamp(0, 31)
+}
+
+fn calc_current_from_bits(sense: f64, cs: i64, vsense: bool) -> f64 {
+    let r = sense + 0.020;
+    let vref = if vsense { 0.18 } else { 0.32 };
+    (cs + 1) as f64 * vref / (32. * r * 2f64.sqrt())
+}
+
+fn calc_current(sense: f64, run: f64, hold: f64) -> (bool, i64, i64) {
+    let mut vsense = true;
+    let mut irun = calc_current_bits(sense, run, true);
+    if irun == 31 {
+        let cur = calc_current_from_bits(sense, irun, true);
+        if cur < run {
+            let irun2 = calc_current_bits(sense, run, false);
+            let cur2 = calc_current_from_bits(sense, irun2, false);
+            if (run - cur2).abs() < (run - cur).abs() {
+                vsense = false;
+                irun = irun2;
+            }
+        }
+    }
+    let ihold = calc_current_bits(sense, hold.min(run), vsense);
+    (vsense, irun, ihold)
+}
+
+impl Printer {
+    /// [tmc2209 STEPPER]
+    pub fn load_tmc2209(&mut self, sec: &str) -> PResult<()> {
+        let stepper_name = sec.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
+        if !self.cfg.has_section(&stepper_name) {
+            return Err(format!("Could not find config section '[{stepper_name}]' required by tmc driver"));
+        }
+        // lookup_tmc_uart_bitbang(): one line per (mcu, rx pin)
+        let rx = mkl_config::pins::parse_pin(&self.cfg.get_str(sec, "uart_pin")?, false, true)?;
+        let tx = match self.cfg.get(sec, "tx_pin").map(|s| s.to_string()) {
+            Some(t) => mkl_config::pins::parse_pin(&t, false, false)?,
+            None => rx.clone(),
+        };
+        if rx.chip != tx.chip {
+            return Err("TMC uart rx and tx pins must be on the same mcu".into());
+        }
+        if self.cfg.get(sec, "select_pins").is_some() {
+            return Err("TMC select_pins are not supported yet".into());
+        }
+        let addr = self.cfg.get_i64(sec, "uart_address", Some(0))?;
+        if !(0..=3).contains(&addr) {
+            return Err(format!("Option 'uart_address' in section '{sec}' must have maximum of 3"));
+        }
+        let mcu = self.mcu_of(&rx.chip)?;
+        let uart = match self.tmc.uarts.iter().position(|u| u.mcu == mcu && u.rx_pin == rx.pin) {
+            Some(u) => {
+                if self.tmc.uarts[u].tx_pin != tx.pin {
+                    return Err("Shared TMC uarts must use the same pins".into());
+                }
+                u
+            }
+            None => {
+                let oid = self.mcus[mcu].create_oid_pub();
+                let queue = self.alloc_queue_pub(mcu);
+                self.tmc.uarts.push(TmcUart {
+                    mcu,
+                    rx_pin: rx.pin.clone(),
+                    tx_pin: tx.pin.clone(),
+                    pullup: rx.pullup,
+                    oid,
+                    queue,
+                    busy: false,
+                });
+                let u = self.tmc.uarts.len() - 1;
+                self.mcus[mcu].callbacks.push(crate::printer::Cb::TmcUart(u));
+                u
+            }
+        };
+        let mut f = Fields::default();
+        f.set_field("pdn_disable", 1);
+        f.set_field("senddelay", 2);
+        let diag_pin = self.cfg.get(sec, "diag_pin").map(|s| s.to_string());
+        // TMCCurrentHelper
+        let run = self.cfg.get_f64(sec, "run_current", None)?;
+        if run <= 0. || run > MAX_CURRENT {
+            return Err(format!("Option 'run_current' in section '{sec}' must be above 0.0 and at most 2.0"));
+        }
+        let hold = self.cfg.get_f64(sec, "hold_current", Some(MAX_CURRENT))?;
+        let sense = self.cfg.get_f64(sec, "sense_resistor", Some(0.110))?;
+        let (vsense, irun, ihold) = calc_current(sense, run, hold);
+        f.set_field("vsense", vsense as i64);
+        f.set_field("ihold", ihold);
+        f.set_field("irun", irun);
+        // TMCMicrostepHelper
+        let ms = match self.cfg.get(sec, "microsteps").map(|s| s.to_string()) {
+            Some(m) if self.cfg.get(&stepper_name, "microsteps").is_none() => m,
+            _ => self.cfg.get_str(&stepper_name, "microsteps")?,
+        };
+        let mres = match ms.trim() {
+            "256" => 0,
+            "128" => 1,
+            "64" => 2,
+            "32" => 3,
+            "16" => 4,
+            "8" => 5,
+            "4" => 6,
+            "2" => 7,
+            "1" => 8,
+            m => return Err(format!("Choice '{m}' for option 'microsteps' in section '{stepper_name}' is not a valid choice")),
+        };
+        f.set_field("mres", mres);
+        let intpol = self.cfg.get_bool(sec, "interpolate", Some(true))?.unwrap_or(true);
+        f.set_field("intpol", intpol as i64);
+        f.set_field("pdn_disable", 1);
+        f.set_field("mstep_reg_select", 1);
+        f.set_field("multistep_filt", 1);
+        // TMCStealthchopHelper
+        let velocity = self.cfg.get_f64(sec, "stealthchop_threshold", Some(0.))?;
+        let mut en_pwm_mode = false;
+        if velocity > 0. {
+            let rd = self.cfg.get_f64(&stepper_name, "rotation_distance", None)?;
+            let fs = self.cfg.get_i64(&stepper_name, "full_steps_per_rotation", Some(200))?;
+            let msteps: f64 = ms.trim().parse().unwrap_or(16.);
+            let step_dist = rd / (fs as f64 * msteps);
+            let step_dist_256 = step_dist / (1 << mres) as f64;
+            let threshold = (TMC_FREQUENCY * step_dist_256 / velocity + 0.5) as i64;
+            f.set_field("tpwmthrs", threshold.clamp(0, 0xfffff));
+            en_pwm_mode = true;
+        }
+        f.set_field("en_spreadcycle", (!en_pwm_mode) as i64);
+        // the TMC2209's defaults, each overridable as driver_NAME
+        for (field, def) in [
+            ("toff", 3),
+            ("hstrt", 5),
+            ("hend", 0),
+            ("tbl", 2),
+            ("iholddelay", 8),
+            ("tpowerdown", 20),
+            ("pwm_ofs", 36),
+            ("pwm_grad", 14),
+            ("pwm_freq", 1),
+            ("pwm_autoscale", 1),
+            ("pwm_autograd", 1),
+            ("pwm_reg", 8),
+            ("pwm_lim", 12),
+            ("sgthrs", 0),
+        ] {
+            let opt = format!("driver_{}", field.to_uppercase());
+            let maxval = Fields::max_value(field) as i64;
+            let v = if maxval == 1 {
+                self.cfg.get_bool(sec, &opt, Some(def != 0))?.unwrap_or(def != 0) as i64
+            } else {
+                let v = self.cfg.get_i64(sec, &opt, Some(def))?;
+                if v < 0 || v > maxval {
+                    return Err(format!("Option '{opt}' in section '{sec}' must have maximum of {maxval}"));
+                }
+                v
+            };
+            f.set_field(field, v);
+        }
+        let en_pwm = f.get_field("en_spreadcycle", None) == 0;
+        let pwmthrs = f.get_field("tpwmthrs", None);
+        let idx = self.tmc.drivers.len();
+        self.tmc.drivers.push(TmcDriver {
+            stepper_name: stepper_name.clone(),
+            section: sec.to_string(),
+            uart,
+            addr: addr as u8,
+            fields: f,
+            sense_resistor: sense,
+            req_hold_current: hold,
+            ifcnt: None,
+            diag_pin,
+            toff: None,
+            en_pwm,
+            pwmthrs,
+            checking: false,
+            drv_status: None,
+            phase_offset: None,
+            step_both_edge: false,
+        });
+        let short = sec.split_whitespace().last().unwrap_or("").to_string();
+        let reg = |p: &mut Printer, c: &str, h: crate::gcode::Handler, help: &str| p.register_mux_command(c, "STEPPER", Some(&short), h, idx, Some(help));
+        reg(self, "SET_TMC_FIELD", cmd_set_tmc_field, "Set a register field of a TMC driver")?;
+        reg(self, "INIT_TMC", cmd_init_tmc, "Initialize TMC stepper driver registers")?;
+        reg(self, "SET_TMC_CURRENT", cmd_set_tmc_current, "Set the current of a TMC driver")?;
+        reg(self, "DUMP_TMC", cmd_dump_tmc, "Read and display TMC stepper driver registers")?;
+        Ok(())
+    }
+
+    /// The driver whose virtual pin chip is `chip` ("tmc2209_stepper_x").
+    pub fn tmc_by_chip(&self, chip: &str) -> Option<usize> {
+        self.tmc.drivers.iter().position(|d| {
+            let parts: Vec<&str> = d.section.split_whitespace().collect();
+            format!("{}_{}", parts[0], parts.last().unwrap_or(&"")) == chip
+        })
+    }
+
+    pub fn tmc_for_stepper(&self, stepper: &str) -> Option<usize> {
+        self.tmc.drivers.iter().position(|d| d.stepper_name == stepper)
+    }
+
+    /// MCU_TMC_uart_bitbang.build_config()
+    pub fn tmc_uart_config(&mut self, u: usize) -> PResult<()> {
+        let mcu = self.tmc.uarts[u].mcu;
+        let bit_ticks = self.mcus[mcu].seconds_to_clock(1. / TMC_BAUD_RATE);
+        let rx = self.mcus[mcu].resolve_pin(&self.tmc.uarts[u].rx_pin)?;
+        let tx = self.mcus[mcu].resolve_pin(&self.tmc.uarts[u].tx_pin)?;
+        let (oid, pu) = (self.tmc.uarts[u].oid, self.tmc.uarts[u].pullup);
+        self.mcus[mcu].config_cmds.push(format!(
+            "config_tmcuart oid={oid} rx_pin={rx} pull_up={pu} tx_pin={tx} bit_time={bit_ticks}"
+        ));
+        Ok(())
+    }
+
+    // ---- the UART
+
+    fn tmcuart_send(&mut self, u: usize, write: &[u8], read: usize, min_clock: u64) -> PResult<Vec<u8>> {
+        let (mcu, oid, q) = (self.tmc.uarts[u].mcu, self.tmc.uarts[u].oid, self.tmc.uarts[u].queue);
+        let hex: String = write.iter().map(|b| format!("{b:02x}")).collect();
+        self.tmc.uarts[u].busy = true;
+        let data = self.mcus[mcu]
+            .dict
+            .encode_text(&format!("tmcuart_send oid={oid} write={hex} read={read}"))
+            .map_err(|e| e.to_string())?;
+        let r = self.query(mcu, data, "tmcuart_response", Some(oid as i64), q, min_clock, 0);
+        self.tmc.uarts[u].busy = false;
+        Ok(r?.bytes("read").to_vec())
+    }
+
+    fn tmc_reg_read(&mut self, d: usize, reg: &str) -> PResult<u32> {
+        let addr = tmc_regs::reg_addr(reg).ok_or_else(|| format!("unknown TMC register {reg}"))?;
+        let (u, a) = (self.tmc.drivers[d].uart, self.tmc.drivers[d].addr);
+        for _ in 0..5 {
+            let msg = tmc_regs::encode_read(0xf5, a, addr);
+            let r = self.tmcuart_send(u, &msg, 10, 0)?;
+            if let Some(v) = tmc_regs::decode_read(addr, &r) {
+                return Ok(v);
+            }
+        }
+        let name = self.tmc.drivers[d].stepper_name.clone();
+        Err(format!("Unable to read tmc uart '{name}' register {reg}"))
+    }
+
+    fn tmc_reg_write(&mut self, d: usize, reg: &str, val: u32, print_time: Option<u64>) -> PResult<()> {
+        let addr = tmc_regs::reg_addr(reg).ok_or_else(|| format!("unknown TMC register {reg}"))?;
+        let (u, a) = (self.tmc.drivers[d].uart, self.tmc.drivers[d].addr);
+        let mcu = self.tmc.uarts[u].mcu;
+        let min_clock = print_time.map(|pt| self.print_time_to_clock(mcu, pt)).unwrap_or(0);
+        let msg = tmc_regs::encode_write(0xf5, a, addr | 0x80, val);
+        self.tmcuart_send(u, &msg, 0, min_clock)?;
+        Ok(())
+    }
+
+    /// MCU_TMC_uart.set_register(): written, then checked through the interface counter.
+    pub fn tmc_set_register(&mut self, d: usize, reg: &str, val: u32, print_time: Option<u64>) -> PResult<()> {
+        for _ in 0..5 {
+            let ifcnt = match self.tmc.drivers[d].ifcnt {
+                Some(c) => c,
+                None => {
+                    let c = self.tmc_reg_read(d, "IFCNT")?;
+                    self.tmc.drivers[d].ifcnt = Some(c);
+                    c
+                }
+            };
+            self.tmc_reg_write(d, reg, val, print_time)?;
+            let now_cnt = self.tmc_reg_read(d, "IFCNT")?;
+            self.tmc.drivers[d].ifcnt = Some(now_cnt);
+            if now_cnt == (ifcnt + 1) & 0xff {
+                return Ok(());
+            }
+        }
+        let name = self.tmc.drivers[d].stepper_name.clone();
+        Err(self.cx_raw(
+            format!(r#"{{"code":"key570", "msg":"Unable to write tmc uart '{name}' register {reg}"}}"#),
+            format!("Unable to write tmc uart '{name}' register {reg}"),
+        ))
+    }
+
+    fn tmc_init_registers(&mut self, d: usize, print_time: Option<u64>) -> PResult<()> {
+        let regs = self.tmc.drivers[d].fields.registers.clone();
+        for (r, v) in regs {
+            self.tmc_set_register(d, &r, v, print_time)?;
+        }
+        Ok(())
+    }
+
+    // ---- identify and connect
+
+    /// _handle_mcu_identify(): the stepper steps on both edges where the board can.
+    pub fn tmc_identify(&mut self) {
+        for d in 0..self.tmc.drivers.len() {
+            let name = self.tmc.drivers[d].stepper_name.clone();
+            let Some(s) = self.steppers.iter().position(|s| s.name == name) else { continue };
+            let mcu = self.steppers[s].mcu;
+            let sbe = self.mcus[mcu].dict.constant_f64("STEPPER_BOTH_EDGE").unwrap_or(0.) != 0.;
+            if self.steppers[s].step_pulse_duration.is_none() {
+                self.steppers[s].step_pulse_duration = Some(0.000000100);
+            }
+            if sbe && !self.steppers[s].invert_step {
+                self.steppers[s].step_both_edge = true;
+                self.steppers[s].step_pulse_duration = Some(0.);
+                self.tmc.drivers[d].step_both_edge = true;
+            }
+        }
+    }
+
+    /// _handle_connect(): dedge, the virtual enable on a shared enable line, the registers.
+    pub fn tmc_connect(&mut self) {
+        for d in 0..self.tmc.drivers.len() {
+            if self.tmc.drivers[d].step_both_edge {
+                self.tmc.drivers[d].fields.set_field("dedge", 1);
+            }
+            let name = self.tmc.drivers[d].stepper_name.clone();
+            if !self.stepper_has_dedicated_enable(&name) {
+                let toff = self.tmc.drivers[d].fields.get_field("toff", None);
+                self.tmc.drivers[d].toff = Some(toff);
+                self.tmc.drivers[d].fields.set_field("toff", 0);
+                klog!("Enabling TMC virtual enable for '{name}'");
+            }
+            if let Err(e) = self.tmc_init_registers(d, None) {
+                klog!("TMC {name} failed to init: {e}");
+            }
+        }
+    }
+
+    /// A motor went on or off (stepper_enable's state callback).
+    pub fn tmc_stepper_enable(&mut self, stepper: usize, on: bool, print_time: u64) {
+        let name = self.steppers[stepper].name.clone();
+        let Some(d) = self.tmc_for_stepper(&name) else { return };
+        if on {
+            if !self.tmc.enable_pending.contains(&d) {
+                self.tmc.enable_pending.push(d);
+            }
+        } else {
+            let r = (|| -> PResult<()> {
+                if self.tmc.drivers[d].toff.is_some() {
+                    let val = self.tmc.drivers[d].fields.set_field("toff", 0);
+                    self.tmc_set_register(d, "CHOPCONF", val, Some(print_time))?;
+                }
+                self.tmc.drivers[d].checking = false;
+                Ok(())
+            })();
+            if let Err(e) = r {
+                self.invoke_shutdown(&e);
+            }
+        }
+    }
+
+    /// _do_enable() of the drivers whose motor went on (run from the main loop).
+    pub fn tmc_run_enables(&mut self) {
+        while let Some(d) = self.tmc.enable_pending.pop() {
+            let r = (|| -> PResult<()> {
+                if let Some(t) = self.tmc.drivers[d].toff {
+                    self.tmc.drivers[d].fields.set_field("toff", t);
+                }
+                self.tmc_init_registers(d, None)?;
+                self.tmc_start_checks(d)?;
+                Ok(())
+            })();
+            if let Err(e) = r {
+                self.invoke_shutdown(&e);
+            }
+        }
+    }
+
+    // ---- TMCErrorCheck
+
+    fn tmc_check_reg(&mut self, d: usize, reg: &str, try_clear: bool) -> PResult<u32> {
+        let err_fields = ["ot", "s2ga", "s2gb", "s2vsa", "s2vsb"];
+        let warn_fields = ["otpw", "t120", "t143", "t150", "t157"];
+        let (mask, err_mask) = if reg == "DRV_STATUS" {
+            let m = |names: &[&str]| -> u32 {
+                names
+                    .iter()
+                    .filter_map(|n| tmc_regs::FIELDS.iter().find(|(r, f, _)| *r == "DRV_STATUS" && f == n).map(|(_, _, m)| *m))
+                    .fold(0, |a, b| a | b)
+            };
+            (m(&err_fields) | m(&warn_fields), m(&err_fields))
+        } else {
+            (0xffff_ffff, 0xffff_ffff & 0x2)
+        };
+        let mut cleared = 0;
+        let mut count = 0;
+        let mut try_clear = try_clear;
+        loop {
+            let val = match self.tmc_reg_read(d, reg) {
+                Ok(v) => v,
+                Err(e) => {
+                    count += 1;
+                    if count < 3 {
+                        self.pause(ms(50));
+                        continue;
+                    }
+                    return Err(e);
+                }
+            };
+            if reg == "DRV_STATUS" {
+                let last = self.tmc.drivers[d].drv_status.unwrap_or(0);
+                if val & mask != last & mask {
+                    let name = self.tmc.drivers[d].stepper_name.clone();
+                    klog!("TMC '{name}' reports {}", self.tmc.drivers[d].fields.pretty_format(reg, val));
+                }
+                self.tmc.drivers[d].drv_status = Some(val);
+            }
+            if val & err_mask == 0 {
+                return Ok(cleared);
+            }
+            count += 1;
+            if count >= 3 {
+                let name = self.tmc.drivers[d].stepper_name.clone();
+                let fmt = self.tmc.drivers[d].fields.pretty_format(reg, val);
+                let key = match name.as_str() {
+                    "stepper_x" => "key566",
+                    "stepper_y" => "key567",
+                    "stepper_z" => "key568",
+                    "extruder" => "key569",
+                    _ => "key505",
+                };
+                return Err(self.cx_raw(
+                    format!(r#"{{"code":"{key}","msg":"TMC '{name}' reports error: {fmt}"}}"#),
+                    format!("TMC '{name}' reports error: {fmt}"),
+                ));
+            }
+            if try_clear && val & err_mask != 0 {
+                try_clear = false;
+                cleared |= val & err_mask;
+                self.tmc_set_register(d, reg, val & err_mask, None)?;
+            }
+        }
+    }
+
+    fn tmc_start_checks(&mut self, d: usize) -> PResult<()> {
+        self.tmc_check_reg(d, "DRV_STATUS", false)?;
+        self.tmc_check_reg(d, "GSTAT", true)?;
+        if !self.tmc.drivers[d].checking {
+            self.tmc.drivers[d].checking = true;
+        }
+        Ok(())
+    }
+
+    /// The once-a-second check of every running driver.
+    pub fn tmc_check_timer(p: &mut Printer, _arg: usize, t: u64) -> u64 {
+        if p.kx.mutex_held > 0 && !p.tmc.enable_pending.is_empty() {
+            return t + HOST_HZ;
+        }
+        for d in 0..p.tmc.drivers.len() {
+            if !p.tmc.drivers[d].checking {
+                continue;
+            }
+            let u = p.tmc.drivers[d].uart;
+            if p.tmc.uarts[u].busy {
+                continue;
+            }
+            p.tmc.uarts[u].busy = true;
+            let r = p.tmc_check_reg(d, "DRV_STATUS", false).and_then(|_| p.tmc_check_reg(d, "GSTAT", false));
+            p.tmc.uarts[u].busy = false;
+            if let Err(e) = r {
+                p.invoke_shutdown(&e);
+                return NEVER;
+            }
+        }
+        t + HOST_HZ
+    }
+
+    // ---- the virtual endstop (StallGuard on the DIAG pin)
+
+    /// handle_homing_move_begin / _end: StallGuard needs spreadCycle off and TCOOLTHRS set.
+    pub fn tmc_homing(&mut self, d: usize, begin: bool) -> PResult<()> {
+        let (tp, sc, tc) = if begin {
+            (0, 0, 0xfffff)
+        } else {
+            let x = &self.tmc.drivers[d];
+            (x.pwmthrs, (!x.en_pwm) as i64, 0)
+        };
+        let tp_val = self.tmc.drivers[d].fields.set_field("tpwmthrs", tp);
+        self.tmc_set_register(d, "TPWMTHRS", tp_val, None)?;
+        let val = self.tmc.drivers[d].fields.set_field("en_spreadcycle", sc);
+        self.tmc_set_register(d, "GCONF", val, None)?;
+        let tc_val = self.tmc.drivers[d].fields.set_field("tcoolthrs", tc);
+        self.tmc_set_register(d, "TCOOLTHRS", tc_val, None)
+    }
+
+    pub fn tmc_status(&self, name: &str) -> Option<Value> {
+        let d = self.tmc.drivers.iter().position(|d| d.section == name)?;
+        let x = &self.tmc.drivers[d];
+        let f = &x.fields;
+        let vsense = f.get_field("vsense", None) != 0;
+        let run = calc_current_from_bits(x.sense_resistor, f.get_field("irun", None), vsense);
+        let hold = calc_current_from_bits(x.sense_resistor, f.get_field("ihold", None), vsense);
+        let drv = match (x.checking, x.drv_status) {
+            (true, Some(v)) => {
+                let items: Vec<(&str, Value)> = tmc_regs::FIELDS
+                    .iter()
+                    .filter(|(r, _, _)| *r == "DRV_STATUS")
+                    .filter_map(|(_, n, _)| {
+                        let fv = f.get_field(n, Some(v));
+                        (fv != 0).then_some((*n, Value::Int(fv)))
+                    })
+                    .collect();
+                Value::dict(items)
+            }
+            _ => Value::None,
+        };
+        Some(Value::dict(vec![
+            ("mcu_phase_offset", x.phase_offset.map(Value::Int).unwrap_or(Value::None)),
+            ("phase_offset_position", Value::None),
+            ("run_current", Value::Float(run)),
+            ("hold_current", Value::Float(hold)),
+            ("drv_status", drv),
+        ]))
+    }
+}
+
+fn cmd_set_tmc_field(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let d = g.arg;
+    let field = g.get(p, "FIELD", None)?.to_lowercase();
+    let Some(reg) = tmc_regs::lookup_register(&field) else {
+        return Err(format!("Unknown field name '{field}'"));
+    };
+    let value = g.get_int(p, "VALUE", None)?;
+    let val = p.tmc.drivers[d].fields.set_field(&field, value);
+    let pt = p.get_last_move_time();
+    p.tmc_set_register(d, reg, val, Some(pt))
+}
+
+fn cmd_init_tmc(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let pt = p.get_last_move_time();
+    p.tmc_init_registers(g.arg, Some(pt))
+}
+
+fn cmd_set_tmc_current(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let d = g.arg;
+    let sense = p.tmc.drivers[d].sense_resistor;
+    let cur = |p: &Printer| {
+        let f = &p.tmc.drivers[d].fields;
+        let vs = f.get_field("vsense", None) != 0;
+        (
+            calc_current_from_bits(sense, f.get_field("irun", None), vs),
+            calc_current_from_bits(sense, f.get_field("ihold", None), vs),
+        )
+    };
+    let (prev_cur, _) = cur(p);
+    let run = g.get_opt_float(p, "CURRENT")?;
+    let hold = g.get_opt_float(p, "HOLDCURRENT")?;
+    if run.is_some() || hold.is_some() {
+        let run = run.unwrap_or(prev_cur);
+        let hold = hold.unwrap_or(p.tmc.drivers[d].req_hold_current);
+        if run < 0. || run > MAX_CURRENT || hold <= 0. || hold > MAX_CURRENT {
+            return Err(format!("Error on '{}': current out of range", g.commandline));
+        }
+        let pt = p.get_last_move_time();
+        p.tmc.drivers[d].req_hold_current = hold;
+        let (vsense, irun, ihold) = calc_current(sense, run, hold);
+        if vsense as i64 != p.tmc.drivers[d].fields.get_field("vsense", None) {
+            let val = p.tmc.drivers[d].fields.set_field("vsense", vsense as i64);
+            p.tmc_set_register(d, "CHOPCONF", val, Some(pt))?;
+        }
+        p.tmc.drivers[d].fields.set_field("ihold", ihold);
+        let val = p.tmc.drivers[d].fields.set_field("irun", irun);
+        p.tmc_set_register(d, "IHOLD_IRUN", val, Some(pt))?;
+    }
+    let (r, h) = cur(p);
+    p.respond_info(&format!("Run Current: {r:.2}A Hold Current: {h:.2}A"), true);
+    Ok(())
+}
+
+fn cmd_dump_tmc(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let d = g.arg;
+    let _ = p.get_last_move_time();
+    p.respond_info("========== Write-only registers ==========", true);
+    let regs = p.tmc.drivers[d].fields.registers.clone();
+    for (r, v) in &regs {
+        if !tmc_regs::READ_REGISTERS.contains(&r.as_str()) {
+            let s = p.tmc.drivers[d].fields.pretty_format(r, *v);
+            p.respond_info(&s, true);
+        }
+    }
+    p.respond_info("========== Queried registers ==========", true);
+    for r in tmc_regs::READ_REGISTERS {
+        let v = p.tmc_reg_read(d, r)?;
+        let s = p.tmc.drivers[d].fields.pretty_format(r, v);
+        p.respond_info(&s, true);
+    }
+    Ok(())
+}
+
+impl Printer {
+    /// stepper_enable: an enable pin shared with another stepper is not dedicated.
+    pub fn stepper_has_dedicated_enable(&self, name: &str) -> bool {
+        let Some(s) = self.steppers.iter().find(|s| s.name == name) else { return true };
+        match s.enable {
+            Some(e) => self.steppers.iter().filter(|x| x.enable == Some(e)).count() == 1,
+            None => false,
+        }
+    }
+}

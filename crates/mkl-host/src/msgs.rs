@@ -120,6 +120,13 @@ pub enum ToMotion {
         fan: usize,
         value: f32,
     },
+    /// FORCE_MOVE: one stepper moved by itself (its toolhead position unchanged).
+    ForceMove {
+        stepper: usize,
+        dist: f32,
+        speed: f32,
+        accel: f32,
+    },
     /// A fan's speed (0..1) at a given print time (heater_fan, temperature_fan, output_pin).
     FanSpeedAt {
         fan: usize,
@@ -237,6 +244,12 @@ pub enum FromMotion {
     Error(String),
     /// From the API server (it shares the planning core's inbox).
     Api(ApiEvent),
+    /// A stepper's motor went on or off (stepper_enable's state callbacks: the TMC driver).
+    StepperEnable {
+        stepper: usize,
+        on: bool,
+        print_time: u64,
+    },
     /// A G-code line from standard input (the desktop's --stdin).
     Stdin(String),
     /// Something to tell the user that does not stop the printer.

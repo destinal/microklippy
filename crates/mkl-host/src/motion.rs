@@ -377,6 +377,66 @@ impl MotionCore {
         }
     }
 
+    // ---- force_move.manual_move()
+
+    /// One stepper moved `dist` mm on a queue of its own, from where it is; the toolhead's
+    /// position stays as it was (its board position follows the move).
+    fn force_move(&mut self, i: usize, dist: f32, speed: f32, accel: f32) {
+        // flush_step_generation(), then the print time as get_last_move_time() leaves it
+        self.advance_flush_time(self.step_gen_time);
+        self.calc_print_time();
+        let pt = self.print_time;
+        // calc_move_time()
+        let mut d = dist.abs();
+        let axis_r = if dist < 0. { -1.0 } else { 1.0 };
+        let (mut accel_t, mut cruise_t, mut cruise_v) = (0f32, d / speed, speed);
+        if accel > 0. {
+            let max_cruise_v2 = d * accel;
+            if max_cruise_v2 < speed * speed {
+                cruise_v = max_cruise_v2.sqrt();
+            }
+            accel_t = cruise_v / accel;
+            let accel_decel_d = accel_t * cruise_v;
+            cruise_t = (d - accel_decel_d) / cruise_v;
+        }
+        if d == 0. {
+            d = 0.;
+            cruise_t = 0.;
+        }
+        let _ = d;
+        let s = &mut self.steppers[i];
+        let mcu_pos = s.mcu_position();
+        let mut tmp = Stepper::new(Kin::Axis(0), s.kin.rd_pm, s.kin.spr, s.kin.clock_map);
+        tmp.set_position([0, 0, 0]);
+        tmp.last_flush_time = pt;
+        let mut tq = TrapQ::new();
+        let m = TrapMove {
+            print_time: pt,
+            accel_t,
+            cruise_t,
+            decel_t: accel_t,
+            start_pos: [0, 0, 0],
+            axes_r: [axis_r, 0., 0.],
+            start_v: 0.,
+            cruise_v,
+            accel,
+        };
+        let end = tq.append(&m);
+        if let Err(e) = tmp.generate(&tq, end, &mut s.sc) {
+            let _ = self.tx.send(FromMotion::Error(format!("Internal error in stepcompress: {e}")));
+        }
+        // the board moved by the solver's whole steps; the commanded position stays
+        let moved = tmp.commanded_pos();
+        let steps = (moved as i128 * s.kin.spr as i128 / s.kin.rd_pm as i128) as i64;
+        let new_pos = mcu_pos + steps;
+        s.set_mcu_position(new_pos);
+        if !self.steppers[i].enabled {
+            self.motor_enable(i, pt);
+        }
+        self.note_activity(end + self.kin_flush_delay, true);
+        self.advance_move_time(end);
+    }
+
     // ---- secondary boards (clocksync.SecondarySync)
 
     /// connect(): the board's clock tied to the main board's print time now.
@@ -522,6 +582,7 @@ impl MotionCore {
             }),
             ToMotion::FanSpeed { fan, value } => self.fan_speed(fan, self.print_time, value),
             ToMotion::FanSpeedAt { fan, print_time, value } => self.fan_speed(fan, print_time, value),
+            ToMotion::ForceMove { stepper, dist, speed, accel } => self.force_move(stepper, dist, speed, accel),
             ToMotion::SetMoveCount { board, moves } => {
                 self.boards[board].ssync = Some(StepperSync::new(moves));
             }
@@ -838,6 +899,11 @@ impl MotionCore {
             self.enables[e].count += 1;
         }
         self.steppers[i].enabled = true;
+        self.send_up(FromMotion::StepperEnable {
+            stepper: i,
+            on: true,
+            print_time,
+        });
     }
 
     fn motor_disable(&mut self, i: usize, print_time: u64) {
@@ -852,6 +918,11 @@ impl MotionCore {
         }
         self.steppers[i].enabled = false;
         self.steppers[i].want_active_callback = true;
+        self.send_up(FromMotion::StepperEnable {
+            stepper: i,
+            on: false,
+            print_time,
+        });
     }
 
     fn flush_moves(&mut self, board: BoardId, flush_time: u64, clear_history_time: u64) {

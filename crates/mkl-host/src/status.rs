@@ -225,6 +225,9 @@ impl Printer {
             }
             return Some(dict(items));
         }
+        if name.starts_with("tmc2209 ") {
+            return self.tmc_status(name);
+        }
         if name.starts_with("gcode_macro ") {
             return self.macro_status(name);
         }
@@ -259,6 +262,9 @@ impl Printer {
         }
         if self.cfg.has_section("bed_mesh") {
             v.push("bed_mesh".into());
+        }
+        for d in &self.tmc.drivers {
+            v.push(d.section.clone());
         }
         v
     }

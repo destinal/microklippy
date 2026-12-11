@@ -61,6 +61,8 @@ pub enum Cb {
     Trsync(usize),
     /// A filament sensor's buttons (MCU_buttons).
     Buttons(usize),
+    /// A TMC UART line (config_tmcuart).
+    TmcUart(usize),
 }
 
 pub struct Mcu {
@@ -120,6 +122,8 @@ pub struct StepperObj {
     pub rotation_distance: f64,
     pub steps_per_rotation: i64,
     pub step_pulse_duration: Option<f64>,
+    /// stepping on both edges (a TMC driver's dedge, where the board can)
+    pub step_both_edge: bool,
     pub axis: usize,
     /// Its position from the toolhead's (cartesian: an axis; CoreXY: x + y or x - y; an extruder).
     pub kin: Kin,
@@ -200,6 +204,8 @@ pub struct EndstopObj {
     pub trsyncs: Vec<usize>,
     pub name: String,
     pub rest_ticks: i64,
+    /// a TMC driver's virtual endstop (StallGuard on its DIAG pin)
+    pub tmc: Option<usize>,
 }
 
 pub struct TrsyncObj {
@@ -347,6 +353,9 @@ pub struct Printer {
     pub self_sender: Option<Sender<FromMotion>>,
     /// configfile's status, kept while no further option is read
     pub cfg_status_cache: Option<(usize, mkl_jinja::Value)>,
+    pub tmc: crate::tmc::Tmc,
+    pub force_move_enabled: bool,
+    pub homing_override: Option<crate::homing::HomingOverride>,
 }
 
 impl Printer {
@@ -424,6 +433,9 @@ impl Printer {
             allow_unported: false,
             self_sender: None,
             cfg_status_cache: None,
+            tmc: crate::tmc::Tmc::default(),
+            force_move_enabled: false,
+            homing_override: None,
         }
     }
 
@@ -536,6 +548,11 @@ impl Printer {
             FromMotion::Error(e) => {
                 let e = e.clone();
                 self.motion_error(&e);
+                None
+            }
+            FromMotion::StepperEnable { stepper, on, print_time } => {
+                let (s, o, t) = (*stepper, *on, *print_time);
+                self.tmc_stepper_enable(s, o, t);
                 None
             }
             FromMotion::Stdin(line) => {
@@ -905,6 +922,16 @@ impl Printer {
                 let _ = self.cfg.get(name, "pins");
             }
             ("filament_switch_sensor", true) => self.load_filament_sensor(name)?,
+            ("tmc2209", true) => self.load_tmc2209(name)?,
+            ("force_move", false) => {
+                let on = self.cfg.get_bool(name, "enable_force_move", Some(false))?.unwrap_or(false);
+                self.register_command("FORCE_MOVE", crate::homing::cmd_force_move, false, Some("Manually move a stepper; invalidates kinematics"))?;
+                if on {
+                    self.register_command("SET_KINEMATIC_POSITION", crate::homing::cmd_set_kinematic_position, false, Some("Force a low-level kinematic position"))?;
+                }
+                self.force_move_enabled = on;
+            }
+            ("homing_override", false) => self.load_homing_override(name)?,
             ("idle_timeout", false) => self.load_idle_timeout(name)?,
             ("gcode_macro", true) => self.load_gcode_macro(name)?,
             ("delayed_gcode", true) => self.load_delayed_gcode(name)?,
@@ -1228,6 +1255,7 @@ impl Printer {
             step_pin: step.pin,
             dir_pin: dir.pin,
             invert_step: step.invert,
+            step_both_edge: false,
             invert_dir: dir.invert,
             rotation_distance,
             steps_per_rotation: full_steps * microsteps,
@@ -1261,32 +1289,22 @@ impl Printer {
         let si = self.printer_stepper(sec, axis)?;
         let endstop_pin = self.cfg.get_str(sec, "endstop_pin")?;
         let p = parse_pin(&endstop_pin, true, true)?;
-        if p.pin == "virtual_endstop" {
-            if !self.allow_unported {
-                return Err("virtual endstops (probes, sensorless homing) are not supported yet".into());
+        let mut tmc_drv = None;
+        let p = if p.pin == "virtual_endstop" {
+            match self.tmc_by_chip(&p.chip) {
+                Some(d) => {
+                    // TMCVirtualPinHelper.setup_pin(): an endstop on the driver's DIAG pin
+                    let Some(diag) = self.tmc.drivers[d].diag_pin.clone() else {
+                        return Err("tmc virtual endstop requires diag pin config".into());
+                    };
+                    tmc_drv = Some(d);
+                    parse_pin(&diag, true, true)?
+                }
+                None => return Err(format!("Unknown pin chip name '{}'", p.chip)),
             }
-            // the pilot's stage 1: the rail without its endstop (no homing yet)
-            klog!("[{sec}]: endstop {endstop_pin} is not ported yet; the axis cannot home");
-            let position_endstop = self.cfg.get_f64(sec, "position_endstop", None)?;
-            let position_min = self.cfg.get_f64(sec, "position_min", Some(0.))?;
-            let position_max = self.cfg.get_f64(sec, "position_max", None)?;
-            for k in ["homing_speed", "second_homing_speed", "homing_retract_speed", "homing_retract_dist", "homing_positive_dir"] {
-                let _ = self.cfg.get(sec, k);
-            }
-            self.rails.push(Rail {
-                steppers: vec![si],
-                endstops: Vec::new(),
-                position_endstop,
-                position_min,
-                position_max,
-                homing_speed: 5.,
-                second_homing_speed: 2.5,
-                homing_retract_speed: 5.,
-                homing_retract_dist: 0.,
-                homing_positive_dir: false,
-            });
-            return Ok(());
-        }
+        } else {
+            p
+        };
         let mcu = self.mcu_of(&p.chip)?;
         // MCU_endstop: its oid, then its trsync's
         let oid = self.mcus[mcu].create_oid();
@@ -1299,6 +1317,7 @@ impl Printer {
             trsyncs: Vec::new(),
             name: sec.trim_start_matches("stepper_").to_string(),
             rest_ticks: 0,
+            tmc: tmc_drv,
         });
         let ei = self.endstops.len() - 1;
         self.mcus[mcu].callbacks.push(Cb::Endstop(ei));
@@ -1424,12 +1443,13 @@ impl Printer {
                     let s = &self.steppers[i];
                     let dur = s.step_pulse_duration.unwrap_or(0.000002);
                     let ticks = m.seconds_to_clock(dur);
+                    let invert_step: i32 = if s.step_both_edge { -1 } else { s.invert_step as i32 };
                     let cmd = format!(
                         "config_stepper oid={} step_pin={} dir_pin={} invert_step={} step_pulse_ticks={}",
                         s.oid,
                         m.pin(&s.step_pin)?,
                         m.pin(&s.dir_pin)?,
-                        s.invert_step as i32,
+                        invert_step,
                         ticks
                     );
                     let restart = format!("reset_step_clock oid={} clock=0", s.oid);
@@ -1484,6 +1504,7 @@ impl Printer {
                     p.queue = q;
                     p.pwm_max = 1.;
                 }
+                Cb::TmcUart(u) => self.tmc_uart_config(u)?,
                 Cb::Buttons(i) => {
                     // MCU_buttons._build_config()
                     let oid = self.mcus[mcu].create_oid();

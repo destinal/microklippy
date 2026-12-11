@@ -641,8 +641,8 @@ impl Printer {
         self.register_command("RESTORE_GCODE_STATE", cmd_restore_gcode_state, false, Some("Restore a previously saved G-Code state"))?;
         self.register_command("GET_POSITION", cmd_get_position, false, Some("Return information on the current location of the toolhead"))?;
         // homing: rails with endstops of their own (sensorless and probe homing come in stage 2)
-        if self.rails.iter().all(|r| !r.endstops.is_empty()) && self.rails.len() == 3 {
-            self.register_command("G28", cmd_g28, false, None)?;
+        if self.rails.len() == 3 && (self.rails.iter().all(|r| !r.endstops.is_empty()) || self.cfg.has_section("prtouch_v2")) {
+            self.register_command("G28", crate::homing::cmd_g28, false, None)?;
         }
         // toolhead
         self.register_command("G4", cmd_g4, false, None)?;
@@ -924,21 +924,6 @@ fn cmd_g1(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             e
         }
     })
-}
-
-fn cmd_g28(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
-    let mut axes = Vec::new();
-    for (i, c) in ["X", "Y", "Z"].iter().enumerate() {
-        if g.has(c) {
-            axes.push(i);
-        }
-    }
-    if axes.is_empty() {
-        axes = vec![0, 1, 2];
-    }
-    p.home(&axes)?;
-    p.gm_reset_after_homing();
-    Ok(())
 }
 
 fn cmd_g92(p: &mut Printer, g: &mut GCmd) -> PResult<()> {

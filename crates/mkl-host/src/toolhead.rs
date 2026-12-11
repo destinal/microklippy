@@ -518,6 +518,12 @@ impl Printer {
                 }
             }
         }
+        // homing:homing_move_begin: StallGuard set up on the drivers whose virtual endstops home
+        for (e, _) in endstops {
+            if let Some(d) = self.endstops[*e].tmc {
+                self.tmc_homing(d, true)?;
+            }
+        }
         let print_time = self.get_last_move_time();
         for (e, _) in endstops {
             // _calc_endstop_rate()
@@ -542,6 +548,7 @@ impl Printer {
             error = Some(format!("Error during homing move: {e}"));
         }
         let move_end_print_time = self.get_last_move_time();
+        let tmc_end: Vec<usize> = endstops.iter().filter_map(|(e, _)| self.endstops[*e].tmc).collect();
         let mut trigger_times = std::collections::HashMap::new();
         for (e, name) in endstops {
             match self.home_wait(*e, move_end_print_time)? {
@@ -597,6 +604,10 @@ impl Printer {
         self.homing_positions = sps.iter().map(|sp| (sp.stepper, sp.start_pos, sp.trig_pos)).collect();
         if let Some(e) = error {
             return Err(e);
+        }
+        // homing:homing_move_end
+        for d in tmc_end {
+            self.tmc_homing(d, false)?;
         }
         Ok(trigpos)
     }

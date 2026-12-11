@@ -14,6 +14,7 @@ mod creality;
 mod gcode;
 mod gcode_move;
 mod heaters;
+mod homing;
 mod klippy;
 mod log;
 mod macros;
@@ -23,6 +24,7 @@ mod objects;
 mod port;
 mod printer;
 mod status;
+mod tmc;
 mod tmc_regs;
 mod toolhead;
 mod wirelog;
@@ -280,10 +282,12 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
             p.clock_sync(mcu)?;
         }
         p.mcu_sensors_identified()?;
+        p.tmc_identify();
         for mcu in 0..p.mcus.len() {
             p.connect(mcu)?;
         }
         p.setup_motion();
+        p.tmc_connect();
         p.query_stepper_positions()?;
         Ok(())
     })();
@@ -382,6 +386,9 @@ impl Printer {
             self.register_timer(Printer::fan_feedback_timer, 0, t + HOST_HZ);
         }
         self.register_timer(toolhead_timer, 0, t);
+        if !self.tmc.drivers.is_empty() {
+            self.register_timer(Printer::tmc_check_timer, 0, t + HOST_HZ);
+        }
         self.delayed_ready();
         let m = self.msg_ready();
         self.set_state(State::Ready, &m);

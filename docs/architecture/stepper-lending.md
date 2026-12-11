@@ -94,10 +94,21 @@ pub enum Resync {
   `Lease::min_clock` on. Its board commands go on its own command queue, as
   any module's do.
 
-## Open until the prtouch specification arrives
+## What prtouch actually needs (from its specification, 2026-12-11)
 
-- Whether Creality's firmware counts the module's steps in the stepper's own
-  position counter (`Resync::FromBoard`) or only in prtouch's replies
-  (`Resync::Delta`). The design takes either.
-- Whether prtouch moves X or Y on the board by itself too (then those
-  steppers are lent as well).
+Creality's prtouch never reads the board's step count back. Before a touch it
+waits for the toolhead to drain (`wait_moves()`); afterwards it only
+re-declares the toolhead's position along Z (`set_position(...,
+homing_axes=[2])`, a dozen call sites). Klipper's step counters stay as
+Klipper last commanded them. So for prtouch:
+
+- `lend_steppers()` is `wait_moves()` plus the lent mark (no Z steps queued
+  while lent; X and Y are not moved during a touch either);
+- `return_steppers()` uses neither `FromBoard` nor `Delta`: only
+  `Resync::Toolhead`, a `set_position()` that re-bases the planner and the
+  steppers' commanded positions without sending anything to the board.
+
+The board drives the shared Z direction pin itself during a touch; its
+stepper code then sets the direction pin by the pin's real level, so the
+next queued Z move is not confused. That stays on the board, as stock.
+`FromBoard` and `Delta` remain in the design for modules that need them.
