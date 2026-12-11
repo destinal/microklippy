@@ -37,7 +37,7 @@ impl StepSink for StepCompress {
 
 const SEEK_TIME_RESET: f32 = 0.000100;
 /// A guess this close to the step position (mm) is the step.
-const DIST_TOL: f32 = 0.000_000_5;
+const DIST_TOL: f32 = 0.000_000_1;
 /// Smallest bracket (s), at least a few float32 steps of the time.
 const TIME_TOL: f32 = 0.000_000_05;
 
