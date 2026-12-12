@@ -418,6 +418,12 @@ impl Printer {
             self.register_timer(Printer::fan_feedback_timer, 0, t + HOST_HZ);
         }
         self.register_timer(toolhead_timer, 0, t);
+        // temperature_host: its sensors read each second
+        for i in 0..self.obj.sensors.len() {
+            if matches!(self.obj.sensors[i].kind, objects::SensorKind::Host { .. }) {
+                self.register_timer(Printer::host_temp_timer, i, t);
+            }
+        }
         if !self.tmc.drivers.is_empty() {
             self.register_timer(Printer::tmc_check_timer, 0, t + HOST_HZ);
         }

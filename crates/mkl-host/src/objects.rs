@@ -9,7 +9,8 @@
 // output_pin.py, multi_pin.py, static_digital_output.py, buttons.py,
 // filament_switch_sensor.py, idle_timeout.py, print_stats.py and
 // display_status.py (Copyright (C) 2016-2024 Kevin O'Connor
-// <kevin@koconnor.net> and contributors), GPLv3, with Creality's changes
+// <kevin@koconnor.net> and contributors), temperature_host.py (Copyright
+// (C) 2020 Al Crate <al3ph@users.noreply.github.com>), GPLv3, with Creality's changes
 // (the GD32F303 calibration, runout only while printing) in the creality-k1
 // profile.
 
@@ -28,6 +29,9 @@ const SAMPLE_COUNT: i64 = 8;
 const REPORT_TIME: f64 = 0.300;
 const RANGE_CHECK_COUNT: i64 = 4;
 const PIN_MIN_TIME: u64 = ms(100);
+/// temperature_host's default file and its report time
+const HOST_TEMP_FILE: &str = "/sys/class/thermal/thermal_zone0/temp";
+const HOST_REPORT_TIME: u64 = HOST_HZ;
 
 /// Who receives an ADC's readings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,6 +46,8 @@ pub enum SensorKind {
     Thermistor(Thermistor),
     /// temperature_mcu: temp = base + adc * slope (set once the MCU's type is known)
     Mcu { slope: f64, base: f64, mcu: usize },
+    /// temperature_host: the host computer's own sensor, a file read each second (no ADC)
+    Host { path: String },
 }
 
 impl SensorKind {
@@ -49,12 +55,14 @@ impl SensorKind {
         match self {
             SensorKind::Thermistor(t) => t.calc_temp(v),
             SensorKind::Mcu { slope, base, .. } => base + v * slope,
+            SensorKind::Host { .. } => v,
         }
     }
     pub fn calc_adc(&self, t: f64) -> f64 {
         match self {
             SensorKind::Thermistor(th) => th.calc_adc(t),
             SensorKind::Mcu { slope, base, .. } => (t - base) / slope,
+            SensorKind::Host { .. } => t,
         }
     }
 }
@@ -261,6 +269,26 @@ impl Printer {
         let max_temp = self.cfg.get_f64(sec, "max_temp", Some(99999999.9))?;
         let sensor_type = self.cfg.get_str(sec, "sensor_type")?;
         let idx = self.obj.sensors.len();
+        if sensor_type == "temperature_host" {
+            // temperature_host.py: the file opened at the start, read each second from klippy:connect on
+            let path = self.cfg.get(sec, "sensor_path").unwrap_or(HOST_TEMP_FILE).to_string();
+            if std::fs::File::open(&path).is_err() {
+                return Err(format!("Unable to open temperature file '{path}'"));
+            }
+            let _ = self.cfg.get(sec, "gcode_id");
+            self.obj.sensor_order.push(sec.to_string());
+            self.obj.sensors.push(TempSensor {
+                name: sec.to_string(),
+                kind: SensorKind::Host { path },
+                adc: usize::MAX,
+                min_temp,
+                max_temp,
+                last_temp: 0.,
+                measured_min: f64::INFINITY,
+                measured_max: f64::NEG_INFINITY,
+            });
+            return Ok(());
+        }
         let (kind, pin) = if sensor_type == "temperature_mcu" {
             let mcu_name = self.cfg.get("".trim(), "").map(|s| s.to_string());
             let _ = mcu_name;
@@ -679,6 +707,29 @@ impl Printer {
     }
 
     // ---- readings
+
+    /// temperature_host's _sample_pi_temperature(): the file's millidegrees, checked against the
+    /// sensor's limits (a reading outside them shuts the printer down), as a reading of the sensor.
+    pub fn host_temp_timer(p: &mut Printer, i: usize, t: u64) -> u64 {
+        let SensorKind::Host { path } = &p.obj.sensors[i].kind else { return NEVER };
+        let temp = match std::fs::read_to_string(path).ok().and_then(|s| s.trim().parse::<f64>().ok()) {
+            Some(v) => v / 1000.0,
+            None => {
+                klog!("temperature_host: Error reading data");
+                p.obj.sensors[i].last_temp = 0.;
+                return NEVER;
+            }
+        };
+        let (min_t, max_t) = (p.obj.sensors[i].min_temp, p.obj.sensors[i].max_temp);
+        if temp < min_t {
+            p.invoke_shutdown(&format!("HOST temperature {temp:.1} below minimum temperature of {min_t:.1}."));
+        }
+        if temp > max_t {
+            p.invoke_shutdown(&format!("HOST temperature {temp:.1} above maximum temperature of {max_t:.1}."));
+        }
+        p.adc_temperature(AdcOwner::Sensor(i), t, temp);
+        t + HOST_REPORT_TIME
+    }
 
     /// A temperature sensor or temperature fan's reading.
     pub fn adc_temperature(&mut self, owner: AdcOwner, read_time: u64, v: f64) {
