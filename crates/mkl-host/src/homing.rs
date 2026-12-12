@@ -148,7 +148,12 @@ pub fn cmd_g28(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let mut names = BTreeMap::new();
     names.insert(
         "params".to_string(),
-        mkl_jinja::Value::dict(g.params.iter().map(|(k, v)| (k.as_str(), mkl_jinja::Value::from(v.as_str()))).collect()),
+        mkl_jinja::Value::dict(
+            g.params
+                .iter()
+                .map(|(k, v)| (k.as_str(), mkl_jinja::Value::from(v.as_str())))
+                .collect(),
+        ),
     );
     p.homing_override.as_mut().unwrap().in_script = true;
     let r = p.render_template(tmpl, names).and_then(|s| p.run_script(&s));

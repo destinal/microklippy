@@ -108,7 +108,9 @@ impl Printer {
     fn load_tmc_uart_driver(&mut self, sec: &str, is_2209: bool) -> PResult<()> {
         let stepper_name = sec.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
         if !self.cfg.has_section(&stepper_name) {
-            return Err(format!("Could not find config section '[{stepper_name}]' required by tmc driver"));
+            return Err(format!(
+                "Could not find config section '[{stepper_name}]' required by tmc driver"
+            ));
         }
         // lookup_tmc_uart_bitbang(): one line per (mcu, rx pin)
         let rx = mkl_config::pins::parse_pin(&self.cfg.get_str(sec, "uart_pin")?, false, true)?;
@@ -161,7 +163,9 @@ impl Printer {
         // TMCCurrentHelper
         let run = self.cfg.get_f64(sec, "run_current", None)?;
         if run <= 0. || run > MAX_CURRENT {
-            return Err(format!("Option 'run_current' in section '{sec}' must be above 0.0 and at most 2.0"));
+            return Err(format!(
+                "Option 'run_current' in section '{sec}' must be above 0.0 and at most 2.0"
+            ));
         }
         let hold = self.cfg.get_f64(sec, "hold_current", Some(MAX_CURRENT))?;
         let sense = self.cfg.get_f64(sec, "sense_resistor", Some(0.110))?;
@@ -184,7 +188,11 @@ impl Printer {
             "4" => 6,
             "2" => 7,
             "1" => 8,
-            m => return Err(format!("Choice '{m}' for option 'microsteps' in section '{stepper_name}' is not a valid choice")),
+            m => {
+                return Err(format!(
+                    "Choice '{m}' for option 'microsteps' in section '{stepper_name}' is not a valid choice"
+                ))
+            }
         };
         f.set_field("mres", mres);
         let intpol = self.cfg.get_bool(sec, "interpolate", Some(true))?.unwrap_or(true);
@@ -262,11 +270,28 @@ impl Printer {
             step_both_edge: false,
         });
         let short = sec.split_whitespace().last().unwrap_or("").to_string();
-        let reg = |p: &mut Printer, c: &str, h: crate::gcode::Handler, help: &str| p.register_mux_command(c, "STEPPER", Some(&short), h, idx, Some(help));
-        reg(self, "SET_TMC_FIELD", cmd_set_tmc_field, "Set a register field of a TMC driver")?;
+        let reg = |p: &mut Printer, c: &str, h: crate::gcode::Handler, help: &str| {
+            p.register_mux_command(c, "STEPPER", Some(&short), h, idx, Some(help))
+        };
+        reg(
+            self,
+            "SET_TMC_FIELD",
+            cmd_set_tmc_field,
+            "Set a register field of a TMC driver",
+        )?;
         reg(self, "INIT_TMC", cmd_init_tmc, "Initialize TMC stepper driver registers")?;
-        reg(self, "SET_TMC_CURRENT", cmd_set_tmc_current, "Set the current of a TMC driver")?;
-        reg(self, "DUMP_TMC", cmd_dump_tmc, "Read and display TMC stepper driver registers")?;
+        reg(
+            self,
+            "SET_TMC_CURRENT",
+            cmd_set_tmc_current,
+            "Set the current of a TMC driver",
+        )?;
+        reg(
+            self,
+            "DUMP_TMC",
+            cmd_dump_tmc,
+            "Read and display TMC stepper driver registers",
+        )?;
         Ok(())
     }
 
@@ -411,7 +436,9 @@ impl Printer {
     pub fn tmc_identify(&mut self) {
         for d in 0..self.tmc.drivers.len() {
             let name = self.tmc.drivers[d].stepper_name.clone();
-            let Some(s) = self.steppers.iter().position(|s| s.name == name) else { continue };
+            let Some(s) = self.steppers.iter().position(|s| s.name == name) else {
+                continue;
+            };
             let mcu = self.steppers[s].mcu;
             let sbe = self.mcus[mcu].dict.constant_f64("STEPPER_BOTH_EDGE").unwrap_or(0.) != 0.;
             if self.steppers[s].step_pulse_duration.is_none() {
@@ -485,8 +512,13 @@ impl Printer {
                 if let Some(t) = p.tmc.drivers[d].toff {
                     p.tmc.drivers[d].fields.set_field("toff", t);
                 }
-                let mut ops: std::collections::VecDeque<Op> =
-                    p.tmc.drivers[d].fields.registers.clone().into_iter().map(|(r, v)| Op::Set(r, v)).collect();
+                let mut ops: std::collections::VecDeque<Op> = p.tmc.drivers[d]
+                    .fields
+                    .registers
+                    .clone()
+                    .into_iter()
+                    .map(|(r, v)| Op::Set(r, v))
+                    .collect();
                 ops.push_back(Op::Check("DRV_STATUS", false));
                 ops.push_back(Op::Check("GSTAT", true));
                 jobs.push((d, ops));
@@ -528,7 +560,12 @@ impl Printer {
             let m = |names: &[&str]| -> u32 {
                 names
                     .iter()
-                    .filter_map(|n| tmc_regs::FIELDS.iter().find(|(r, f, _)| *r == "DRV_STATUS" && f == n).map(|(_, _, m)| *m))
+                    .filter_map(|n| {
+                        tmc_regs::FIELDS
+                            .iter()
+                            .find(|(r, f, _)| *r == "DRV_STATUS" && f == n)
+                            .map(|(_, _, m)| *m)
+                    })
                     .fold(0, |a, b| a | b)
             };
             (m(&err_fields) | m(&warn_fields), m(&err_fields))
@@ -599,7 +636,9 @@ impl Printer {
                 continue;
             }
             p.tmc.uarts[u].busy = true;
-            let r = p.tmc_check_reg(d, "DRV_STATUS", false).and_then(|_| p.tmc_check_reg(d, "GSTAT", false));
+            let r = p
+                .tmc_check_reg(d, "DRV_STATUS", false)
+                .and_then(|_| p.tmc_check_reg(d, "GSTAT", false));
             p.tmc.uarts[u].busy = false;
             if let Err(e) = r {
                 p.invoke_shutdown(&e);
@@ -650,7 +689,10 @@ impl Printer {
         };
         Some(Value::dict(vec![
             ("mcu_phase_offset", x.phase_offset.map(Value::Int).unwrap_or(Value::None)),
-            ("phase_offset_position", x.phase_offset_position.map(Value::Float).unwrap_or(Value::None)),
+            (
+                "phase_offset_position",
+                x.phase_offset_position.map(Value::Float).unwrap_or(Value::None),
+            ),
             ("run_current", Value::Float(run)),
             ("hold_current", Value::Float(hold)),
             ("drv_status", drv),
@@ -734,7 +776,9 @@ fn cmd_dump_tmc(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
 impl Printer {
     /// stepper_enable: an enable pin shared with another stepper is not dedicated.
     pub fn stepper_has_dedicated_enable(&self, name: &str) -> bool {
-        let Some(s) = self.steppers.iter().find(|s| s.name == name) else { return true };
+        let Some(s) = self.steppers.iter().find(|s| s.name == name) else {
+            return true;
+        };
         match s.enable {
             Some(e) => self.steppers.iter().filter(|x| x.enable == Some(e)).count() == 1,
             None => false,

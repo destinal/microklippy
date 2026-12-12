@@ -192,12 +192,18 @@ fn opt_parse_err(sec: &str, key: &str) -> String {
 fn opt_limit(sec: &str, key: &str, v: f64, minval: Option<f64>, maxval: Option<f64>, above: Option<f64>) -> PResult<()> {
     if let Some(m) = minval {
         if v < m {
-            return Err(format!("Option '{key}' in section '{sec}' must have minimum of {}", float_repr(m)));
+            return Err(format!(
+                "Option '{key}' in section '{sec}' must have minimum of {}",
+                float_repr(m)
+            ));
         }
     }
     if let Some(m) = maxval {
         if v > m {
-            return Err(format!("Option '{key}' in section '{sec}' must have maximum of {}", float_repr(m)));
+            return Err(format!(
+                "Option '{key}' in section '{sec}' must have maximum of {}",
+                float_repr(m)
+            ));
         }
     }
     if let Some(m) = above {
@@ -209,7 +215,15 @@ fn opt_limit(sec: &str, key: &str, v: f64, minval: Option<f64>, maxval: Option<f
 }
 
 /// config.getfloat() with Klippy's limits (checked when the option is given).
-pub fn cfg_float(cfg: &Config, sec: &str, key: &str, default: Option<f64>, minval: Option<f64>, maxval: Option<f64>, above: Option<f64>) -> PResult<f64> {
+pub fn cfg_float(
+    cfg: &Config,
+    sec: &str,
+    key: &str,
+    default: Option<f64>,
+    minval: Option<f64>,
+    maxval: Option<f64>,
+    above: Option<f64>,
+) -> PResult<f64> {
     let present = cfg.get(sec, key).is_some();
     let v = cfg.get_f64(sec, key, default)?;
     if present {
@@ -304,13 +318,23 @@ pub fn cfg_lists_f64(cfg: &Config, sec: &str, key: &str, count: Option<usize>) -
 }
 
 /// parse_config_pair()
-fn parse_config_pair(cfg: &Config, sec: &str, option: &str, default: i64, minval: Option<i64>, maxval: Option<i64>) -> PResult<(i64, i64)> {
+fn parse_config_pair(
+    cfg: &Config,
+    sec: &str,
+    option: &str,
+    default: i64,
+    minval: Option<i64>,
+    maxval: Option<i64>,
+) -> PResult<(i64, i64)> {
     let pair = cfg_intlist(cfg, sec, option)?.unwrap_or_else(|| vec![default, default]);
     let pair = match pair.len() {
         2 => (pair[0], pair[1]),
         1 => (pair[0], pair[0]),
         _ => {
-            return Err(format!("bed_mesh: malformed '{option}' value: {}", cfg.get(sec, option).unwrap_or("")));
+            return Err(format!(
+                "bed_mesh: malformed '{option}' value: {}",
+                cfg.get(sec, option).unwrap_or("")
+            ));
         }
     };
     if let Some(m) = minval {
@@ -330,7 +354,11 @@ fn parse_config_pair(cfg: &Config, sec: &str, option: &str, default: i64, minval
 fn parse_gcmd_pair(p: &Printer, g: &GCmd, name: &str, minval: Option<i64>) -> PResult<(i64, i64)> {
     let bad = || format!("Unable to parse parameter '{name}'");
     let raw = g.get(p, name, None).map_err(|_| bad())?;
-    let pair: Vec<i64> = raw.split(',').map(|v| parse_py_int(v.trim())).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
+    let pair: Vec<i64> = raw
+        .split(',')
+        .map(|v| parse_py_int(v.trim()))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(bad)?;
     let pair = match pair.len() {
         2 => (pair[0], pair[1]),
         1 => (pair[0], pair[0]),
@@ -348,7 +376,11 @@ fn parse_gcmd_pair(p: &Printer, g: &GCmd, name: &str, minval: Option<i64>) -> PR
 fn parse_gcmd_coord(p: &Printer, g: &GCmd, name: &str) -> PResult<[f64; 2]> {
     let bad = || format!("Unable to parse parameter '{name}'");
     let raw = g.get(p, name, None).map_err(|_| bad())?;
-    let v: Vec<f64> = raw.split(',').map(|v| parse_py_float(v.trim())).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
+    let v: Vec<f64> = raw
+        .split(',')
+        .map(|v| parse_py_float(v.trim()))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(bad)?;
     if v.len() != 2 {
         return Err(bad());
     }
@@ -386,7 +418,10 @@ impl PVal {
 pub type MeshParams = Vec<(String, PVal)>;
 
 fn param<'a>(p: &'a MeshParams, key: &str) -> PResult<&'a PVal> {
-    p.iter().find(|(k, _)| k == key).map(|(_, v)| v).ok_or_else(|| format!("'{key}'"))
+    p.iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+        .ok_or_else(|| format!("'{key}'"))
 }
 
 fn param_f64(p: &MeshParams, key: &str) -> PResult<f64> {
@@ -543,7 +578,10 @@ impl ZMesh {
         if let Some(z) = move_z {
             msg.push_str(&format!("Search Height: {}\n", pct_d(z)));
         }
-        msg.push_str(&format!("Mesh Offsets: X={:.4}, Y={:.4}\n", self.mesh_offsets[0], self.mesh_offsets[1]));
+        msg.push_str(&format!(
+            "Mesh Offsets: X={:.4}, Y={:.4}\n",
+            self.mesh_offsets[0], self.mesh_offsets[1]
+        ));
         msg.push_str(&format!("Mesh Average: {:.2}\n", self.avg_z));
         let rng = self.get_z_range();
         msg.push_str(&format!("Mesh Range: min={:.4} max={:.4}\n", rng.0, rng.1));
@@ -613,9 +651,18 @@ impl ZMesh {
     pub fn get_z_range(&self) -> (f64, f64) {
         match &self.mesh_matrix {
             Some(m) => {
-                let mins: Vec<f64> = m.iter().map(|x| x.iter().copied().reduce(pymin).unwrap_or(f64::NAN)).collect();
-                let maxs: Vec<f64> = m.iter().map(|x| x.iter().copied().reduce(pymax).unwrap_or(f64::NAN)).collect();
-                (mins.into_iter().reduce(pymin).unwrap_or(0.), maxs.into_iter().reduce(pymax).unwrap_or(0.))
+                let mins: Vec<f64> = m
+                    .iter()
+                    .map(|x| x.iter().copied().reduce(pymin).unwrap_or(f64::NAN))
+                    .collect();
+                let maxs: Vec<f64> = m
+                    .iter()
+                    .map(|x| x.iter().copied().reduce(pymax).unwrap_or(f64::NAN))
+                    .collect();
+                (
+                    mins.into_iter().reduce(pymin).unwrap_or(0.),
+                    maxs.into_iter().reduce(pymax).unwrap_or(0.),
+                )
             }
             None => (0., 0.),
         }
@@ -629,7 +676,11 @@ impl ZMesh {
         };
         let idx = ((coord - mesh_min) / mesh_dist).floor() as i64;
         let idx = constrain_i(idx, 0, mesh_cnt - 2);
-        let c = if axis == 0 { self.get_x_coordinate(idx) } else { self.get_y_coordinate(idx) };
+        let c = if axis == 0 {
+            self.get_x_coordinate(idx)
+        } else {
+            self.get_y_coordinate(idx)
+        };
         let t = (coord - c) / mesh_dist;
         (constrain(t, 0., 1.), idx)
     }
@@ -684,8 +735,12 @@ impl ZMesh {
     }
 
     fn get_lagrange_coords(&self) -> PResult<(Vec<f64>, Vec<f64>)> {
-        let xpts = (0..param_i64(&self.mesh_params, "x_count")?).map(|i| self.get_x_coordinate(i * self.x_mult)).collect();
-        let ypts = (0..param_i64(&self.mesh_params, "y_count")?).map(|j| self.get_y_coordinate(j * self.y_mult)).collect();
+        let xpts = (0..param_i64(&self.mesh_params, "x_count")?)
+            .map(|i| self.get_x_coordinate(i * self.x_mult))
+            .collect();
+        let ypts = (0..param_i64(&self.mesh_params, "y_count")?)
+            .map(|j| self.get_y_coordinate(j * self.y_mult))
+            .collect();
         Ok((xpts, ypts))
     }
 
@@ -761,7 +816,13 @@ impl ZMesh {
             let mut i = x_mult;
             while i < last_pt {
                 if x > i && x < i + x_mult {
-                    return Ok([r(i - x_mult)?, r(i)?, r(i + x_mult)?, r(i + 2 * x_mult)?, (x - i) as f64 / x_mult as f64]);
+                    return Ok([
+                        r(i - x_mult)?,
+                        r(i)?,
+                        r(i + x_mult)?,
+                        r(i + 2 * x_mult)?,
+                        (x - i) as f64 / x_mult as f64,
+                    ]);
                 }
                 i += x_mult;
             }
@@ -784,7 +845,13 @@ impl ZMesh {
             let mut i = y_mult;
             while i < last_pt {
                 if y > i && y < i + y_mult {
-                    return Ok([c(i - y_mult)?, c(i)?, c(i + y_mult)?, c(i + 2 * y_mult)?, (y - i) as f64 / y_mult as f64]);
+                    return Ok([
+                        c(i - y_mult)?,
+                        c(i)?,
+                        c(i + y_mult)?,
+                        c(i + 2 * y_mult)?,
+                        (y - i) as f64 / y_mult as f64,
+                    ]);
                 }
                 i += y_mult;
             }
@@ -1053,7 +1120,12 @@ impl BedMeshCalibrate {
             for (min_c, max_c) in &self.faulty_regions {
                 if within(*coord, *min_c, *max_c, 0.00001) {
                     // Point lies within a faulty region
-                    adj_coords = vec![[min_c[0], coord[1]], [coord[0], min_c[1]], [coord[0], max_c[1]], [max_c[0], coord[1]]];
+                    adj_coords = vec![
+                        [min_c[0], coord[1]],
+                        [coord[0], min_c[1]],
+                        [coord[0], max_c[1]],
+                        [max_c[0], coord[1]],
+                    ];
                     if is_reversed {
                         // Swap first and last points for zig-zag pattern
                         adj_coords.swap(0, 3);
@@ -1082,7 +1154,9 @@ impl BedMeshCalibrate {
                 }
             }
             if valid_coords.is_empty() {
-                return Err(GenError::Other(format!("bed_mesh: Unable to generate coordinates for faulty region at index: {i}")));
+                return Err(GenError::Other(format!(
+                    "bed_mesh: Unable to generate coordinates for faulty region at index: {i}"
+                )));
             }
             match self.substituted_indices.iter_mut().find(|(k, _)| *k == i) {
                 Some(slot) => slot.1 = valid_coords,
@@ -1103,13 +1177,21 @@ impl BedMeshCalibrate {
         }
         if let Some(rri) = self.relative_reference_index {
             let pt = pyget(&self.points, rri).ok_or_else(index_err)?;
-            out.push(format!("bed_mesh: relative_reference_index {rri} is ({:.2}, {:.2})", pt[0], pt[1]));
+            out.push(format!(
+                "bed_mesh: relative_reference_index {rri} is ({:.2}, {:.2})",
+                pt[0], pt[1]
+            ));
         }
         if !self.substituted_indices.is_empty() {
             out.push("bed_mesh: faulty region points".into());
             for (i, v) in &self.substituted_indices {
                 let pt = self.points.get(*i).ok_or_else(index_err)?;
-                out.push(format!("{i} ({:.2}, {:.2}), substituted points: {}", pt[0], pt[1], repr_points(v, true)));
+                out.push(format!(
+                    "{i} ({:.2}, {:.2}), substituted points: {}",
+                    pt[0],
+                    pt[1],
+                    repr_points(v, true)
+                ));
             }
         }
         Ok(())
@@ -1171,15 +1253,25 @@ impl BedMeshCalibrate {
     /// _dump_points(): logged when the probed points do not match the generated ones.
     fn dump_points(&self, probed_pts: &[[f64; 3]], corrected_pts: &[[f64; 3]], offsets: [f64; 3]) {
         let max_len = self.points.len().max(probed_pts.len()).max(corrected_pts.len());
-        klog!("bed_mesh: calibration point dump\nIndex | {:<17}| {:<25}| Corrected Point", "Generated Point", "Probed Point");
+        klog!(
+            "bed_mesh: calibration point dump\nIndex | {:<17}| {:<25}| Corrected Point",
+            "Generated Point",
+            "Probed Point"
+        );
         for i in 0..max_len {
             let gen_pt = self
                 .points
                 .get(i)
                 .map(|p| format!("({:.2}, {:.2})", p[0] - offsets[0], p[1] - offsets[1]))
                 .unwrap_or_default();
-            let probed_pt = probed_pts.get(i).map(|p| format!("({:.2}, {:.2}, {:.4})", p[0], p[1], p[2])).unwrap_or_default();
-            let corr_pt = corrected_pts.get(i).map(|p| format!("({:.2}, {:.2}, {:.4})", p[0], p[1], p[2])).unwrap_or_default();
+            let probed_pt = probed_pts
+                .get(i)
+                .map(|p| format!("({:.2}, {:.2}, {:.4})", p[0], p[1], p[2]))
+                .unwrap_or_default();
+            let corr_pt = corrected_pts
+                .get(i)
+                .map(|p| format!("({:.2}, {:.2}, {:.4})", p[0], p[1], p[2]))
+                .unwrap_or_default();
             klog!("  {i:<4}| {gen_pt:<17}| {probed_pt:<25}| {corr_pt}");
         }
     }
@@ -1215,7 +1307,10 @@ impl ProfileManager {
                 .map(|(n, p)| {
                     (
                         Value::from(n.as_str()),
-                        dict(vec![("points", matrix_value(&p.points, p.points_tuple)), ("mesh_params", params_value(&p.mesh_params))]),
+                        dict(vec![
+                            ("points", matrix_value(&p.points, p.points_tuple)),
+                            ("mesh_params", params_value(&p.mesh_params)),
+                        ]),
                     )
                 })
                 .collect(),
@@ -1330,9 +1425,12 @@ impl Printer {
         let tension = cfg_float(cfg, sec, "bicubic_tension", Some(0.2), Some(0.), Some(2.), None)?;
         let mut faulty_regions: Vec<([f64; 2], [f64; 2])> = Vec::new();
         for i in 1..100 {
-            let Some(start) = cfg_floatlist(cfg, sec, &format!("faulty_region_{i}_min"), Some(2))? else { break };
+            let Some(start) = cfg_floatlist(cfg, sec, &format!("faulty_region_{i}_min"), Some(2))? else {
+                break;
+            };
             let k = format!("faulty_region_{i}_max");
-            let end = cfg_floatlist(cfg, sec, &k, Some(2))?.ok_or_else(|| format!("Option '{k}' in section '{sec}' must be specified"))?;
+            let end = cfg_floatlist(cfg, sec, &k, Some(2))?
+                .ok_or_else(|| format!("Option '{k}' in section '{sec}' must be specified"))?;
             // Validate the corners.  If necessary reorganize them.
             // c1 = min point, c3 = max point
             //  c4 ---- c3
@@ -1413,7 +1511,12 @@ impl Printer {
         bmc.probe_helper = ProbePointsHelper::new(cfg, sec, bmc_probe_finalize, Some(bmc.adjusted_points()), handover)?;
         bmc.probe_helper.minimum_points(self, 3)?;
         bmc.probe_helper.use_xy_offsets(true);
-        self.register_command("BED_MESH_CALIBRATE", cmd_bed_mesh_calibrate, false, Some("Perform Mesh Bed Leveling"))?;
+        self.register_command(
+            "BED_MESH_CALIBRATE",
+            cmd_bed_mesh_calibrate,
+            false,
+            Some("Perform Mesh Bed Leveling"),
+        )?;
         // BedMesh
         let cfg = &self.cfg;
         let horizontal_move_z = cfg.get_f64(sec, "horizontal_move_z", Some(5.))?;
@@ -1434,7 +1537,11 @@ impl Printer {
         // ProfileManager: the stored profiles
         let mut profiles: Vec<(String, Profile)> = Vec::new();
         let mut incompatible_profiles = Vec::new();
-        let stored: Vec<String> = cfg.prefix_sections(sec).map(|s| s.name.clone()).filter(|n| n != sec).collect();
+        let stored: Vec<String> = cfg
+            .prefix_sections(sec)
+            .map(|s| s.name.clone())
+            .filter(|n| n != sec)
+            .collect();
         for psec in stored {
             let name = psec.split_once(' ').map(|(_, n)| n.to_string()).unwrap_or_default();
             let version = cfg_int(cfg, &psec, "version", Some(0), None)?;
@@ -1445,7 +1552,8 @@ impl Printer {
                 incompatible_profiles.push(name);
                 continue;
             }
-            let points = cfg_lists_f64(cfg, &psec, "points", None)?.ok_or_else(|| format!("Option 'points' in section '{psec}' must be specified"))?;
+            let points = cfg_lists_f64(cfg, &psec, "points", None)?
+                .ok_or_else(|| format!("Option 'points' in section '{psec}' must be specified"))?;
             let mut mesh_params = MeshParams::new();
             for (key, t) in PROFILE_OPTIONS {
                 let v = match t {
@@ -1488,13 +1596,43 @@ impl Printer {
             disable_target: None,
             enable_target: None,
         }));
-        self.register_command("BED_MESH_PROFILE", cmd_bed_mesh_profile, false, Some("Bed Mesh Persistent Storage management"))?;
-        self.register_command("BED_MESH_OUTPUT", cmd_bed_mesh_output, false, Some("Retrieve interpolated grid of probed z-points"))?;
-        self.register_command("BED_MESH_MAP", cmd_bed_mesh_map, false, Some("Serialize mesh and output to terminal"))?;
-        self.register_command("BED_MESH_CLEAR", cmd_bed_mesh_clear, false, Some("Clear the Mesh so no z-adjustment is made"))?;
-        self.register_command("BED_MESH_OFFSET", cmd_bed_mesh_offset, false, Some("Add X/Y offsets to the mesh lookup"))?;
+        self.register_command(
+            "BED_MESH_PROFILE",
+            cmd_bed_mesh_profile,
+            false,
+            Some("Bed Mesh Persistent Storage management"),
+        )?;
+        self.register_command(
+            "BED_MESH_OUTPUT",
+            cmd_bed_mesh_output,
+            false,
+            Some("Retrieve interpolated grid of probed z-points"),
+        )?;
+        self.register_command(
+            "BED_MESH_MAP",
+            cmd_bed_mesh_map,
+            false,
+            Some("Serialize mesh and output to terminal"),
+        )?;
+        self.register_command(
+            "BED_MESH_CLEAR",
+            cmd_bed_mesh_clear,
+            false,
+            Some("Clear the Mesh so no z-adjustment is made"),
+        )?;
+        self.register_command(
+            "BED_MESH_OFFSET",
+            cmd_bed_mesh_offset,
+            false,
+            Some("Add X/Y offsets to the mesh lookup"),
+        )?;
         self.register_command("BED_MESH_SAVE", cmd_bed_mesh_save, false, Some("Save the Mesh to bak"))?;
-        self.register_command("BED_MESH_RESTORE", cmd_bed_mesh_restore, false, Some("Restore the bak Mesh to Mesh"))?;
+        self.register_command(
+            "BED_MESH_RESTORE",
+            cmd_bed_mesh_restore,
+            false,
+            Some("Restore the bak Mesh to Mesh"),
+        )?;
         // webhooks get_mesh and update_mesh: Printer::bed_mesh_get_mesh / bed_mesh_update_mesh
         // (creality.rs's endpoints); the move transform: gcode.rs's gm_move_with_transform
         self.bed_mesh_update_status();
@@ -1551,11 +1689,21 @@ impl Printer {
     fn zmesh_new(&mut self, params: MeshParams) -> PResult<MeshRef> {
         let m = Rc::new(RefCell::new(ZMesh::new(params)?));
         if !self.gcode.cmds.contains_key("BED_MESH_SET_DISABLE") {
-            self.register_command("BED_MESH_SET_DISABLE", cmd_bed_mesh_set_disable, false, Some(" set  MESH disable"))?;
+            self.register_command(
+                "BED_MESH_SET_DISABLE",
+                cmd_bed_mesh_set_disable,
+                false,
+                Some(" set  MESH disable"),
+            )?;
             self.bm_mut().disable_target = Some(m.clone());
         }
         if !self.gcode.cmds.contains_key("BED_MESH_SET_ENABLE") {
-            self.register_command("BED_MESH_SET_ENABLE", cmd_bed_mesh_set_enable, false, Some("set  MESH enable "))?;
+            self.register_command(
+                "BED_MESH_SET_ENABLE",
+                cmd_bed_mesh_set_enable,
+                false,
+                Some("set  MESH enable "),
+            )?;
             self.bm_mut().enable_target = Some(m.clone());
         }
         Ok(m)
@@ -1650,7 +1798,11 @@ impl Printer {
             // No mesh calibrated, or mesh leveling phased out.
             if bm.log_fade_complete {
                 bm.log_fade_complete = false;
-                klog!("bed_mesh fade complete: Current Z: {:.4} fade_target: {:.4} ", np[2], bm.fade_target);
+                klog!(
+                    "bed_mesh fade complete: Current Z: {:.4} fade_target: {:.4} ",
+                    np[2],
+                    bm.fade_target
+                );
             }
             let mut pos = newpos;
             pos[2] += mm64_to_pos(bm.fade_target);
@@ -1793,9 +1945,17 @@ impl Printer {
             let pts = self.bm().bmc.adjusted_points();
             self.pph_update_probe_points(bmc_helper, pts, 3)?;
             let b = &self.bm().bmc;
-            let rri = b.relative_reference_index.map(|v| v.to_string()).unwrap_or_else(|| "None".into());
+            let rri = b
+                .relative_reference_index
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "None".into());
             let mut msg = format!("relative_reference_index: {rri}\n");
-            let items: Vec<String> = b.mesh_config.params().iter().map(|(k, v)| format!("{k}: {}", v.py_str())).collect();
+            let items: Vec<String> = b
+                .mesh_config
+                .params()
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", v.py_str()))
+                .collect();
             msg.push_str(&items.join("\n"));
             klog!("Updated Mesh Configuration:\n{msg}");
         } else {
@@ -1812,7 +1972,10 @@ impl Printer {
     /// save_profile()
     pub fn pmgr_save_profile(&mut self, prof_name: &str) {
         let Some(z_mesh) = self.bm().z_mesh.clone() else {
-            self.respond_info(&format!("Unable to save to profile [{prof_name}], the bed has not been probed"), true);
+            self.respond_info(
+                &format!("Unable to save to profile [{prof_name}], the bed has not been probed"),
+                true,
+            );
             return;
         };
         let probed_matrix = z_mesh.borrow().get_probed_matrix();
@@ -1892,12 +2055,16 @@ impl Printer {
     /// The update_mesh endpoint: a new probed matrix for the loaded mesh, saved to its profile
     /// and loaded again, then CXSAVE_CONFIG.
     pub fn bed_mesh_update_mesh(&mut self, params: &Value) -> PResult<Value> {
-        let v = crate::api::dict_get(params, "probed_matrix").unwrap_or_else(|| Value::from(vec![Value::from(Vec::<Value>::new())]));
+        let v =
+            crate::api::dict_get(params, "probed_matrix").unwrap_or_else(|| Value::from(vec![Value::from(Vec::<Value>::new())]));
         let rows: Vec<Vec<f64>> = v
             .iter_items()
             .and_then(|rows| {
                 rows.iter()
-                    .map(|r| r.iter_items().and_then(|xs| xs.iter().map(|x| x.as_f64()).collect::<Option<Vec<f64>>>()))
+                    .map(|r| {
+                        r.iter_items()
+                            .and_then(|xs| xs.iter().map(|x| x.as_f64()).collect::<Option<Vec<f64>>>())
+                    })
                     .collect::<Option<Vec<_>>>()
             })
             .ok_or_else(|| "bed_mesh: update_mesh: probed_matrix must be a list of lists of numbers".to_string())?;
@@ -1923,7 +2090,10 @@ impl Printer {
 fn bmc_probe_finalize(p: &mut Printer, offsets: [f64; 3], positions: Vec<[f64; 3]>) -> PResult<bool> {
     let [x_offset, y_offset, mut z_offset] = offsets;
     let raw_positions = positions;
-    let mut positions: Vec<[f64; 3]> = raw_positions.iter().map(|q| [py_round(q[0], 2), py_round(q[1], 2), q[2]]).collect();
+    let mut positions: Vec<[f64; 3]> = raw_positions
+        .iter()
+        .map(|q| [py_round(q[0], 2), py_round(q[1], 2), q[2]])
+        .collect();
     if positions.is_empty() {
         return Err("min() arg is an empty sequence".into());
     }
@@ -1958,7 +2128,10 @@ fn bmc_probe_finalize(p: &mut Printer, offsets: [f64; 3], positions: Vec<[f64; 3
             let idx = i + idx_offset;
             // Add "normal" points
             corrected_pts.extend(pyslice(&positions, start_idx, Some(idx)));
-            let avg_z = pyslice(&positions, idx, Some(idx + pts.len())).iter().fold(0., |a, q| a + q[2]) / pts.len() as f64;
+            let avg_z = pyslice(&positions, idx, Some(idx + pts.len()))
+                .iter()
+                .fold(0., |a, q| a + q[2])
+                / pts.len() as f64;
             idx_offset += pts.len() - 1;
             start_idx = idx + pts.len();
             klog!(
@@ -2174,7 +2347,9 @@ fn cmd_bed_mesh_set_enable(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
 
 fn cmd_bed_mesh_profile(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     for key in ["LOAD", "SAVE", "REMOVE"] {
-        let Some(name) = g.get_raw(key).map(|s| s.to_string()) else { continue };
+        let Some(name) = g.get_raw(key).map(|s| s.to_string()) else {
+            continue;
+        };
         if name.trim().is_empty() {
             return Err(format!("Value for parameter '{key}' must be specified"));
         }
@@ -2296,7 +2471,8 @@ mod tests {
     #[test]
     fn bed_mesh_output_text() {
         let mut m = ZMesh::new(params(3, 3, 0, "direct", 2.)).unwrap();
-        m.build_mesh(vec![vec![0.0125, -0.05, 0.], vec![0.1, 0.2, 0.3], vec![-0.0000004, 1., 2.]]).unwrap();
+        m.build_mesh(vec![vec![0.0125, -0.05, 0.], vec![0.1, 0.2, 0.3], vec![-0.0000004, 1., 2.]])
+            .unwrap();
         assert_eq!(
             m.probed_matrix_text(),
             "Mesh Leveling Probed Z positions:\n 0.012500 -0.050000 0.000000\n 0.100000 0.200000 0.300000\n -0.000000 1.000000 2.000000\n"
@@ -2305,7 +2481,10 @@ mod tests {
             m.mesh_text(Some(5.)).unwrap(),
             "Mesh X,Y: 3,3\nSearch Height: 5\nMesh Offsets: X=0.0000, Y=0.0000\nMesh Average: 0.40\nMesh Range: min=-0.0500 max=2.0000\nInterpolation Algorithm: direct\nMeasured points:\n  -0.000000  1.000000  2.000000\n  0.100000  0.200000  0.300000\n  0.012500  -0.050000  0.000000\n"
         );
-        assert_eq!(profile_points_text(&m.get_probed_matrix()), "\n  0.012500, -0.050000, 0.000000\n  0.100000, 0.200000, 0.300000\n  -0.000000, 1.000000, 2.000000");
+        assert_eq!(
+            profile_points_text(&m.get_probed_matrix()),
+            "\n  0.012500, -0.050000, 0.000000\n  0.100000, 0.200000, 0.300000\n  -0.000000, 1.000000, 2.000000"
+        );
         let mut s = String::new();
         json_dumps(
             &dict(vec![
@@ -2327,7 +2506,8 @@ mod tests {
     fn move_splitter_follows_the_mesh() {
         let mut m = ZMesh::new(params(3, 3, 0, "direct", 20.)).unwrap();
         // a slope of 0.01 per mm along X
-        m.build_mesh(vec![vec![0., 0.1, 0.2], vec![0., 0.1, 0.2], vec![0., 0.1, 0.2]]).unwrap();
+        m.build_mesh(vec![vec![0., 0.1, 0.2], vec![0., 0.1, 0.2], vec![0., 0.1, 0.2]])
+            .unwrap();
         let mut s = MoveSplitter::new(0.025, 5.);
         s.initialize(Some(Rc::new(RefCell::new(m))), 0.);
         s.build_move([0., 0., 1., 0.], [20., 0., 1., 2.], 1.);

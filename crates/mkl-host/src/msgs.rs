@@ -300,8 +300,19 @@ pub const MAX_BOARDS: usize = 8;
 
 /// From the API server's threads to the planning core.
 pub enum ApiEvent {
-    Connected { client: u64, out: std::sync::mpsc::Sender<Vec<u8>> },
-    Request { client: u64, req: serde_json::Value },
-    Bad { client: u64, why: String },
-    Disconnected { client: u64 },
+    Connected {
+        client: u64,
+        out: std::sync::mpsc::Sender<Vec<u8>>,
+    },
+    Request {
+        client: u64,
+        req: serde_json::Value,
+    },
+    Bad {
+        client: u64,
+        why: String,
+    },
+    Disconnected {
+        client: u64,
+    },
 }

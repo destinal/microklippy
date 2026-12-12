@@ -102,7 +102,12 @@ impl Printer {
             }
             Err(e) => {
                 let detail = format!("jinja2.exceptions.TemplateSyntaxError: {}\n", e.msg);
-                Err(self.cx("key164", &format!("Error loading template '{name}': {detail}"), &[name, &detail], None))
+                Err(self.cx(
+                    "key164",
+                    &format!("Error loading template '{name}': {detail}"),
+                    &[name, &detail],
+                    None,
+                ))
             }
         }
     }
@@ -115,7 +120,12 @@ impl Printer {
         let r = template.render(&names, &mut PrinterEnv { p: self });
         r.map_err(|e| {
             let detail = format!("{}: {}\n", e.class, e.msg);
-            let m = self.cx("key165", &format!("Error evaluating '{name}': {detail}"), &[&name, &detail], None);
+            let m = self.cx(
+                "key165",
+                &format!("Error evaluating '{name}': {detail}"),
+                &[&name, &detail],
+                None,
+            );
             klog!("{m}");
             m
         })
@@ -130,7 +140,12 @@ impl Printer {
     pub fn load_gcode_macro(&mut self, sec: &str) -> PResult<()> {
         let parts: Vec<&str> = sec.split_whitespace().collect();
         if parts.len() > 2 {
-            return Err(self.cx("key166", &format!("Name of section '{sec}' contains illegal whitespace"), &[sec], None));
+            return Err(self.cx(
+                "key166",
+                &format!("Name of section '{sec}' contains illegal whitespace"),
+                &[sec],
+                None,
+            ));
         }
         let name = parts.get(1).copied().unwrap_or("").to_string();
         let alias = name.to_uppercase();
@@ -192,7 +207,9 @@ impl Printer {
     /// klippy:connect for macros with rename_existing.
     pub fn macros_connect(&mut self) -> PResult<()> {
         for i in 0..self.macros.macros.len() {
-            let Some(r) = self.macros.macros[i].rename_existing.clone() else { continue };
+            let Some(r) = self.macros.macros[i].rename_existing.clone() else {
+                continue;
+            };
             let alias = self.macros.macros[i].alias.clone();
             let Some(prev) = self.unregister_command(&alias) else {
                 return Err(self.cx(
@@ -234,7 +251,9 @@ impl Printer {
     pub fn macro_status(&self, name: &str) -> Option<Value> {
         let n = name.strip_prefix("gcode_macro ")?;
         let m = self.macros.macros.iter().find(|m| m.name == n)?;
-        Some(Value::dict(m.variables.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()))
+        Some(Value::dict(
+            m.variables.iter().map(|(k, v)| (k.as_str(), v.clone())).collect(),
+        ))
     }
 
     pub fn macro_names(&self) -> Vec<String> {
@@ -257,7 +276,14 @@ impl Printer {
             inside_timer: false,
             repeat: false,
         });
-        self.register_mux_command("UPDATE_DELAYED_GCODE", "ID", Some(&name), cmd_update_delayed_gcode, idx, Some("Update the duration of a delayed_gcode"))?;
+        self.register_mux_command(
+            "UPDATE_DELAYED_GCODE",
+            "ID",
+            Some(&name),
+            cmd_update_delayed_gcode,
+            idx,
+            Some("Update the duration of a delayed_gcode"),
+        )?;
         Ok(())
     }
 
@@ -265,7 +291,11 @@ impl Printer {
     pub fn delayed_ready(&mut self) {
         for i in 0..self.macros.delayed.len() {
             let d = self.macros.delayed[i].duration;
-            let wake = if d > 0. { crate::clock::now() + mkl_time::secs(d) } else { NEVER };
+            let wake = if d > 0. {
+                crate::clock::now() + mkl_time::secs(d)
+            } else {
+                NEVER
+            };
             let t = self.register_timer(delayed_timer, i, wake);
             self.macros.delayed[i].timer = Some(t);
         }
@@ -306,7 +336,11 @@ fn cmd_update_delayed_gcode(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     if p.macros.delayed[i].inside_timer {
         p.macros.delayed[i].repeat = d != 0.;
     } else {
-        let wake = if d != 0. { crate::clock::now() + mkl_time::secs(d) } else { NEVER };
+        let wake = if d != 0. {
+            crate::clock::now() + mkl_time::secs(d)
+        } else {
+            NEVER
+        };
         if let Some(t) = p.macros.delayed[i].timer {
             p.update_timer(t, wake);
         }

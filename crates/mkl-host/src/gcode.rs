@@ -276,7 +276,14 @@ impl GCmd {
         }
     }
 
-    pub fn get_int_lim(&self, p: &Printer, name: &str, default: Option<i64>, minval: Option<i64>, maxval: Option<i64>) -> PResult<i64> {
+    pub fn get_int_lim(
+        &self,
+        p: &Printer,
+        name: &str,
+        default: Option<i64>,
+        minval: Option<i64>,
+        maxval: Option<i64>,
+    ) -> PResult<i64> {
         let v = match self.get_raw(name) {
             None => {
                 return match default {
@@ -286,7 +293,15 @@ impl GCmd {
             }
             Some(s) => s.trim().parse::<i64>().map_err(|_| self.parse_err(p, s))?,
         };
-        self.check_limits(p, name, v as f64, minval.map(|x| x as f64), maxval.map(|x| x as f64), None, None)?;
+        self.check_limits(
+            p,
+            name,
+            v as f64,
+            minval.map(|x| x as f64),
+            maxval.map(|x| x as f64),
+            None,
+            None,
+        )?;
         Ok(v)
     }
 
@@ -350,13 +365,24 @@ impl Printer {
         self.gcode.cmds.remove(name)
     }
 
-    pub fn register_mux_command(&mut self, cmd: &str, key: &str, value: Option<&str>, h: Handler, arg: usize, help: Option<&str>) -> PResult<()> {
+    pub fn register_mux_command(
+        &mut self,
+        cmd: &str,
+        key: &str,
+        value: Option<&str>,
+        h: Handler,
+        arg: usize,
+        help: Option<&str>,
+    ) -> PResult<()> {
         if let Some(i) = self.gcode.mux.iter().position(|(c, _)| c == cmd) {
             let prev_key = self.gcode.mux[i].1.key.clone();
             if prev_key != key {
                 return Err(self.cx(
                     "key58",
-                    &format!("mux command {cmd} {key} {} may have only one key ({prev_key})", value.unwrap_or("None")),
+                    &format!(
+                        "mux command {cmd} {key} {} may have only one key ({prev_key})",
+                        value.unwrap_or("None")
+                    ),
                     &[cmd, key, value.unwrap_or("None"), &prev_key],
                     None,
                 ));
@@ -386,7 +412,12 @@ impl Printer {
     pub fn gcode_help_value(&self) -> mkl_jinja::Value {
         let mut items: Vec<(&String, &String)> = self.gcode.help.iter().collect();
         items.sort();
-        mkl_jinja::Value::dict(items.into_iter().map(|(k, v)| (k.as_str(), mkl_jinja::Value::from(v.as_str()))).collect())
+        mkl_jinja::Value::dict(
+            items
+                .into_iter()
+                .map(|(k, v)| (k.as_str(), mkl_jinja::Value::from(v.as_str())))
+                .collect(),
+        )
     }
 
     // ---- running G-code
@@ -481,7 +512,12 @@ impl Printer {
                     }
                     None => {
                         let kp = key_param.unwrap_or_else(|| "None".into());
-                        Err(self.cx("key69", &format!("The value '{kp}' is not valid for {key}"), &[&kp, &key], None))
+                        Err(self.cx(
+                            "key69",
+                            &format!("The value '{kp}' is not valid for {key}"),
+                            &[&kp, &key],
+                            None,
+                        ))
                     }
                 }
             }
@@ -501,7 +537,13 @@ impl Printer {
         }
         let cmd_len = rest
             .char_indices()
-            .take_while(|(i, c)| if *i == 0 { c.is_ascii_alphabetic() || *c == '_' } else { c.is_ascii_alphanumeric() || *c == '_' })
+            .take_while(|(i, c)| {
+                if *i == 0 {
+                    c.is_ascii_alphabetic() || *c == '_'
+                } else {
+                    c.is_ascii_alphanumeric() || *c == '_'
+                }
+            })
             .count();
         let malformed = || {
             self.cx(
@@ -520,7 +562,13 @@ impl Printer {
         }
         // the arguments end at a comment: '#', '*', ';' (Creality: '|' or '*' for SDCARD_PRINT_FILE)
         let sdcard = self.profile.creality && g.commandline.starts_with("SDCARD_PRINT_FILE");
-        let stop = |c: char| if sdcard { c == '|' || c == '*' } else { c == '#' || c == '*' || c == ';' };
+        let stop = |c: char| {
+            if sdcard {
+                c == '|' || c == '*'
+            } else {
+                c == '#' || c == '*' || c == ';'
+            }
+        };
         let args = match after.find(stop) {
             Some(k) => &after[..k],
             None => after,
@@ -580,7 +628,10 @@ impl Printer {
             return Ok(());
         }
         if self.profile.creality {
-            self.respond_info(&format!(r#"{{"code":"key61, "msg":"Unknown command:{cmd}", "values": ["{cmd}"]}}"#), true);
+            self.respond_info(
+                &format!(r#"{{"code":"key61, "msg":"Unknown command:{cmd}", "values": ["{cmd}"]}}"#),
+                true,
+            );
         } else {
             self.respond_info(&format!("Unknown command:\"{cmd}\""), true);
         }
@@ -612,11 +663,26 @@ impl Printer {
         self.register_command("M110", |_, _| Ok(()), true, None)?;
         self.register_command("M112", cmd_m112, true, Some("Emergency stop"))?;
         self.register_command("M115", cmd_m115, true, None)?;
-        self.register_command("RESTART", cmd_restart, true, Some("Reload config file and restart host software"))?;
-        self.register_command("FIRMWARE_RESTART", cmd_firmware_restart, true, Some("Restart firmware, host, and reload config"))?;
+        self.register_command(
+            "RESTART",
+            cmd_restart,
+            true,
+            Some("Reload config file and restart host software"),
+        )?;
+        self.register_command(
+            "FIRMWARE_RESTART",
+            cmd_firmware_restart,
+            true,
+            Some("Restart firmware, host, and reload config"),
+        )?;
         self.register_command("ECHO", cmd_echo, true, None)?;
         self.register_command("STATUS", cmd_status, true, Some("Report the printer status"))?;
-        self.register_command("HELP", cmd_help, true, Some("Report the list of available extended G-Code commands"))?;
+        self.register_command(
+            "HELP",
+            cmd_help,
+            true,
+            Some("Report the list of available extended G-Code commands"),
+        )?;
         Ok(())
     }
 
@@ -625,34 +691,84 @@ impl Printer {
         for c in ["G1", "G0"] {
             self.register_command(c, cmd_g1, false, None)?;
         }
-        self.register_command("G20", |p, _| Err(p.cx("key275", "Machine does not support G20 (inches) command", &[], None)), false, None)?;
+        self.register_command(
+            "G20",
+            |p, _| Err(p.cx("key275", "Machine does not support G20 (inches) command", &[], None)),
+            false,
+            None,
+        )?;
         self.register_command("G21", |_, _| Ok(()), false, None)?;
-        self.register_command("M82", |p, _| {
-            p.gm.absolute_extrude = true;
-            Ok(())
-        }, false, None)?;
-        self.register_command("M83", |p, _| {
-            p.gm.absolute_extrude = false;
-            Ok(())
-        }, false, None)?;
-        self.register_command("G90", |p, _| {
-            p.gm.absolute_coord = true;
-            Ok(())
-        }, false, None)?;
-        self.register_command("G91", |p, _| {
-            p.gm.absolute_coord = false;
-            Ok(())
-        }, false, None)?;
+        self.register_command(
+            "M82",
+            |p, _| {
+                p.gm.absolute_extrude = true;
+                Ok(())
+            },
+            false,
+            None,
+        )?;
+        self.register_command(
+            "M83",
+            |p, _| {
+                p.gm.absolute_extrude = false;
+                Ok(())
+            },
+            false,
+            None,
+        )?;
+        self.register_command(
+            "G90",
+            |p, _| {
+                p.gm.absolute_coord = true;
+                Ok(())
+            },
+            false,
+            None,
+        )?;
+        self.register_command(
+            "G91",
+            |p, _| {
+                p.gm.absolute_coord = false;
+                Ok(())
+            },
+            false,
+            None,
+        )?;
         self.register_command("G92", cmd_g92, false, None)?;
         self.register_command("M220", cmd_m220, false, None)?;
         self.register_command("M221", cmd_m221, false, None)?;
         self.register_command("M114", cmd_m114, true, None)?;
-        self.register_command("SET_GCODE_OFFSET", cmd_set_gcode_offset, false, Some("Set a virtual offset to g-code positions"))?;
-        self.register_command("SAVE_GCODE_STATE", cmd_save_gcode_state, false, Some("Save G-Code coordinate state"))?;
-        self.register_command("RESTORE_GCODE_STATE", cmd_restore_gcode_state, false, Some("Restore a previously saved G-Code state"))?;
-        self.register_command("GET_POSITION", cmd_get_position, false, Some("Return information on the current location of the toolhead"))?;
+        self.register_command(
+            "SET_GCODE_OFFSET",
+            cmd_set_gcode_offset,
+            false,
+            Some("Set a virtual offset to g-code positions"),
+        )?;
+        self.register_command(
+            "SAVE_GCODE_STATE",
+            cmd_save_gcode_state,
+            false,
+            Some("Save G-Code coordinate state"),
+        )?;
+        self.register_command(
+            "RESTORE_GCODE_STATE",
+            cmd_restore_gcode_state,
+            false,
+            Some("Restore a previously saved G-Code state"),
+        )?;
+        self.register_command(
+            "GET_POSITION",
+            cmd_get_position,
+            false,
+            Some("Return information on the current location of the toolhead"),
+        )?;
         if self.profile.creality {
-            self.register_command("SET_POSITION", cmd_set_position, true, Some("SET_POSITION information on the current location of the toolhead"))?;
+            self.register_command(
+                "SET_POSITION",
+                cmd_set_position,
+                true,
+                Some("SET_POSITION information on the current location of the toolhead"),
+            )?;
         }
         // homing: rails with endstops of their own (sensorless and probe homing come in stage 2)
         if self.rails.len() == 3 && (self.rails.iter().all(|r| !r.endstops.is_empty()) || self.prtouch_handover()) {
@@ -660,21 +776,41 @@ impl Printer {
         }
         // toolhead
         self.register_command("G4", cmd_g4, false, None)?;
-        self.register_command("M400", |p, _| {
-            p.wait_moves();
-            Ok(())
-        }, false, None)?;
-        self.register_command("SET_VELOCITY_LIMIT", cmd_set_velocity_limit, false, Some("Set printer velocity limits"))?;
+        self.register_command(
+            "M400",
+            |p, _| {
+                p.wait_moves();
+                Ok(())
+            },
+            false,
+            None,
+        )?;
+        self.register_command(
+            "SET_VELOCITY_LIMIT",
+            cmd_set_velocity_limit,
+            false,
+            Some("Set printer velocity limits"),
+        )?;
         self.register_command("M204", cmd_m204, false, None)?;
         // stepper_enable
-        self.register_command("M18", |p, _| {
-            p.motor_off();
-            Ok(())
-        }, false, None)?;
-        self.register_command("M84", |p, _| {
-            p.motor_off();
-            Ok(())
-        }, false, None)?;
+        self.register_command(
+            "M18",
+            |p, _| {
+                p.motor_off();
+                Ok(())
+            },
+            false,
+            None,
+        )?;
+        self.register_command(
+            "M84",
+            |p, _| {
+                p.motor_off();
+                Ok(())
+            },
+            false,
+            None,
+        )?;
         if self.arc_resolution.is_some() {
             self.register_command("G2", |p, g| p.cmd_arc(g, true), false, None)?;
             self.register_command("G3", |p, g| p.cmd_arc(g, false), false, None)?;
@@ -697,10 +833,20 @@ impl Printer {
             }
         }
         if self.ext.is_some() {
-            self.register_command("SET_PRESSURE_ADVANCE", cmd_set_pressure_advance, false, Some("Set pressure advance parameters"))?;
+            self.register_command(
+                "SET_PRESSURE_ADVANCE",
+                cmd_set_pressure_advance,
+                false,
+                Some("Set pressure advance parameters"),
+            )?;
         }
         if self.shapers.is_some() {
-            self.register_command("SET_INPUT_SHAPER", cmd_set_input_shaper, false, Some("Set cartesian parameters for input shaper"))?;
+            self.register_command(
+                "SET_INPUT_SHAPER",
+                cmd_set_input_shaper,
+                false,
+                Some("Set cartesian parameters for input shaper"),
+            )?;
         }
         Ok(())
     }
@@ -863,8 +1009,13 @@ impl Printer {
             } else {
                 None
             };
-            self.g1([Some(c[0]), Some(c[1]), Some(c[2])], e, f)
-                .map_err(|e| if e.is_empty() { "Invalid speed".to_string() } else { e })?;
+            self.g1([Some(c[0]), Some(c[1]), Some(c[2])], e, f).map_err(|e| {
+                if e.is_empty() {
+                    "Invalid speed".to_string()
+                } else {
+                    e
+                }
+            })?;
         }
         Ok(())
     }
@@ -957,7 +1108,10 @@ fn cmd_g1(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             None => Ok(None),
             Some(v) => v.trim().parse::<f64>().map(Some).map_err(|_| {
                 p.cx_raw(
-                    format!(r#"{{"code":"key273": "msg":"Unable to parse move '{0}'", "values":["{0}"]}}"#, g.commandline),
+                    format!(
+                        r#"{{"code":"key273": "msg":"Unable to parse move '{0}'", "values":["{0}"]}}"#,
+                        g.commandline
+                    ),
                     format!("Unable to parse move '{}'", g.commandline),
                 )
             }),
@@ -969,7 +1123,10 @@ fn cmd_g1(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     p.g1(xyz, e, f).map_err(|e| {
         if e.is_empty() {
             p.cx_raw(
-                format!(r#"{{"code":"key272": "msg":"Invalid speed in '{0}'", "values":["{0}"]}}"#, g.commandline),
+                format!(
+                    r#"{{"code":"key272": "msg":"Invalid speed in '{0}'", "values":["{0}"]}}"#,
+                    g.commandline
+                ),
                 format!("Invalid speed in '{}'", g.commandline),
             )
         } else {
@@ -1004,7 +1161,11 @@ fn cmd_m220(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             let s = g.get_float_lim(p, "S", Some(100.), None, None, Some(0.), None)? as i64;
             if save == 1 {
                 let j = serde_json::json!({"speed_mode": 1, "value": s});
-                std::fs::write(format!("{}/speed_mode.json", crate::creality::USERDATA), crate::klippy::py_json_dumps(&j)).map_err(|e| e.to_string())?;
+                std::fs::write(
+                    format!("{}/speed_mode.json", crate::creality::USERDATA),
+                    crate::klippy::py_json_dumps(&j),
+                )
+                .map_err(|e| e.to_string())?;
             }
             Ok(())
         })();
@@ -1027,7 +1188,11 @@ fn cmd_m221(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             let s = g.get_float_lim(p, "S", Some(100.), None, None, Some(0.), None)? as i64;
             if save == 1 {
                 let j = serde_json::json!({"value": s});
-                std::fs::write(format!("{}/flow_rate.json", crate::creality::USERDATA), crate::klippy::py_json_dumps(&j)).map_err(|e| e.to_string())?;
+                std::fs::write(
+                    format!("{}/flow_rate.json", crate::creality::USERDATA),
+                    crate::klippy::py_json_dumps(&j),
+                )
+                .map_err(|e| e.to_string())?;
             }
             Ok(())
         })();
@@ -1069,7 +1234,15 @@ fn cmd_set_gcode_offset(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         p.gm.homing_position[i] = off;
     }
     if g.get_int(p, "MOVE", Some(0))? != 0 {
-        let speed = g.get_float_lim(p, "MOVE_SPEED", Some(p.gm.speed / p.gm.speed_factor / 60. * 60.), None, None, Some(0.), None)?;
+        let speed = g.get_float_lim(
+            p,
+            "MOVE_SPEED",
+            Some(p.gm.speed / p.gm.speed_factor / 60. * 60.),
+            None,
+            None,
+            Some(0.),
+            None,
+        )?;
         for i in 0..4 {
             p.gm.last_position[i] += move_delta[i];
         }
@@ -1145,7 +1318,15 @@ fn cmd_get_position(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     let c = p.th.commanded_pos;
     let gp = p.gm.last_position;
     let b = p.gm.base_position;
-    let xyze = |v: [Pos; 4]| format!("X:{:.6} Y:{:.6} Z:{:.6} E:{:.6}", pos_mm(v[0]), pos_mm(v[1]), pos_mm(v[2]), pos_mm(v[3]));
+    let xyze = |v: [Pos; 4]| {
+        format!(
+            "X:{:.6} Y:{:.6} Z:{:.6} E:{:.6}",
+            pos_mm(v[0]),
+            pos_mm(v[1]),
+            pos_mm(v[2]),
+            pos_mm(v[3])
+        )
+    };
     let xyz = |v: [Pos; 4]| format!("X:{:.6} Y:{:.6} Z:{:.6}", pos_mm(v[0]), pos_mm(v[1]), pos_mm(v[2]));
     let msg = format!(
         "mcu: {}\nstepper: {}\nkinematic: {}\ntoolhead: {}\ngcode: {}\ngcode base: {}\ngcode homing: {}",
@@ -1168,7 +1349,12 @@ fn cmd_g4(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
 }
 
 fn cmd_set_velocity_limit(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
-    let mut lim = (p.th.max_velocity, p.th.max_accel, p.th.square_corner_velocity, p.th.min_cruise_ratio);
+    let mut lim = (
+        p.th.max_velocity,
+        p.th.max_accel,
+        p.th.square_corner_velocity,
+        p.th.min_cruise_ratio,
+    );
     let v = g.get_float_lim(p, "VELOCITY", Some(lim.0), None, None, Some(0.), None)?;
     let a = g.get_float_lim(p, "ACCEL", Some(lim.1), None, None, Some(0.), None)?;
     let scv = g.get_float_lim(p, "SQUARE_CORNER_VELOCITY", Some(lim.2), Some(0.), None, None, None)?;
@@ -1252,9 +1438,20 @@ pub(crate) fn cmd_set_input_shaper(p: &mut Printer, g: &mut GCmd) -> PResult<()>
     let Some(mut sh) = p.shapers.clone() else { return Ok(()) };
     if !g.params.is_empty() {
         for (i, a) in ["X", "Y"].iter().enumerate() {
-            sh[i].damping_ratio = g.get_float_lim(p, &format!("DAMPING_RATIO_{a}"), Some(sh[i].damping_ratio), Some(0.), Some(1.), None, None)?;
+            sh[i].damping_ratio = g.get_float_lim(
+                p,
+                &format!("DAMPING_RATIO_{a}"),
+                Some(sh[i].damping_ratio),
+                Some(0.),
+                Some(1.),
+                None,
+                None,
+            )?;
             sh[i].freq = g.get_float_lim(p, &format!("SHAPER_FREQ_{a}"), Some(sh[i].freq), Some(0.), None, None, None)?;
-            let kind = g.get_raw("SHAPER_TYPE").or_else(|| g.get_raw(&format!("SHAPER_TYPE_{a}"))).map(|s| s.to_lowercase());
+            let kind = g
+                .get_raw("SHAPER_TYPE")
+                .or_else(|| g.get_raw(&format!("SHAPER_TYPE_{a}")))
+                .map(|s| s.to_lowercase());
             if let Some(k) = kind {
                 if mkl_motion::itersolve::shaper(&k, 50.0, 0.1).is_none() {
                     return Err(format!("Unsupported shaper type: {k}"));
@@ -1268,7 +1465,12 @@ pub(crate) fn cmd_set_input_shaper(p: &mut Printer, g: &mut GCmd) -> PResult<()>
     let msg = sh
         .iter()
         .zip(["x", "y"])
-        .map(|(s, a)| format!("shaper_type_{a}:{} shaper_freq_{a}:{:.3} damping_ratio_{a}:{:.6}", s.kind, s.freq, s.damping_ratio))
+        .map(|(s, a)| {
+            format!(
+                "shaper_type_{a}:{} shaper_freq_{a}:{:.3} damping_ratio_{a}:{:.6}",
+                s.kind, s.freq, s.damping_ratio
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
     p.respond_info(&msg, true);
@@ -1283,7 +1485,11 @@ pub fn cmd_m104_m109(p: &mut Printer, g: &mut GCmd, wait: bool) -> PResult<()> {
     let temp = g.get_float(p, "S", Some(0.))?;
     let index = g.get_int(p, "T", Some(-1))?;
     let name = if index >= 0 {
-        let n = if index == 0 { "extruder".to_string() } else { format!("extruder{index}") };
+        let n = if index == 0 {
+            "extruder".to_string()
+        } else {
+            format!("extruder{index}")
+        };
         if p.heater_index(&n).is_err() {
             if temp <= 0. {
                 return Ok(());
@@ -1332,13 +1538,23 @@ impl Printer {
             self.register_command("M190", |p, g| cmd_m140_m190(p, g, true), false, None)?;
         }
         self.register_command("M105", cmd_m105, true, None)?;
-        self.register_command("TURN_OFF_HEATERS", |p, _| {
-            for h in 0..p.heaters.len() {
-                p.set_temperature(h, 0., false)?;
-            }
-            Ok(())
-        }, false, Some("Turn off all heaters"))?;
-        self.register_command("TEMPERATURE_WAIT", cmd_temperature_wait, false, Some("Wait for a temperature on a sensor"))?;
+        self.register_command(
+            "TURN_OFF_HEATERS",
+            |p, _| {
+                for h in 0..p.heaters.len() {
+                    p.set_temperature(h, 0., false)?;
+                }
+                Ok(())
+            },
+            false,
+            Some("Turn off all heaters"),
+        )?;
+        self.register_command(
+            "TEMPERATURE_WAIT",
+            cmd_temperature_wait,
+            false,
+            Some("Wait for a temperature on a sensor"),
+        )?;
         for h in 0..self.heaters.len() {
             let name = self.heaters[h].name.clone();
             self.register_mux_command(
@@ -1380,7 +1596,10 @@ fn cmd_temperature_wait(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let min_temp = g.get_float(p, "MINIMUM", Some(f64::NEG_INFINITY))?;
     let max_temp = g.get_float(p, "MAXIMUM", Some(f64::INFINITY))?;
     if min_temp > max_temp {
-        return Err(format!("Error on '{}': MINIMUM must be less than or equal to MAXIMUM", g.commandline));
+        return Err(format!(
+            "Error on '{}': MINIMUM must be less than or equal to MAXIMUM",
+            g.commandline
+        ));
     }
     if !p.has_temperature_sensor(&sensor) {
         return Err(p.cx("key218", &format!("Unknown sensor '{sensor}'"), &[&sensor], None));

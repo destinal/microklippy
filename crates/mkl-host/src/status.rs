@@ -36,7 +36,13 @@ impl Object for Coord {
     }
     fn repr(&self) -> String {
         let f = mkl_jinja::pyfmt::float_repr;
-        format!("Coord(x={}, y={}, z={}, e={})", f(self.0[0]), f(self.0[1]), f(self.0[2]), f(self.0[3]))
+        format!(
+            "Coord(x={}, y={}, z={}, e={})",
+            f(self.0[0]),
+            f(self.0[1]),
+            f(self.0[2]),
+            f(self.0[3])
+        )
     }
     fn items(&self) -> Option<Vec<Value>> {
         Some(self.0.iter().map(|v| Value::Float(*v)).collect())
@@ -67,7 +73,10 @@ impl Printer {
         match name {
             "webhooks" => {
                 let (msg, st) = self.state_message();
-                return Some(dict(vec![("state", Value::from(st.name())), ("state_message", Value::from(msg))]));
+                return Some(dict(vec![
+                    ("state", Value::from(st.name())),
+                    ("state_message", Value::from(msg)),
+                ]));
             }
             "configfile" => {
                 // the same value while no new option has been read (Klippy keeps it built)
@@ -191,7 +200,11 @@ impl Printer {
                 .constants
                 .iter()
                 .map(|(k, v)| {
-                    let val = v.parse::<i64>().map(Value::Int).or_else(|_| v.parse::<f64>().map(Value::Float)).unwrap_or_else(|_| Value::from(v.trim_matches('"')));
+                    let val = v
+                        .parse::<i64>()
+                        .map(Value::Int)
+                        .or_else(|_| v.parse::<f64>().map(Value::Float))
+                        .unwrap_or_else(|_| Value::from(v.trim_matches('"')));
                     (k.as_str(), val)
                 })
                 .collect();
@@ -294,7 +307,10 @@ impl Printer {
                     self.cfg_pending
                         .iter()
                         .map(|(s, o)| {
-                            let opts = o.iter().map(|(k, v)| (Value::from(k.as_str()), Value::from(v.as_str()))).collect();
+                            let opts = o
+                                .iter()
+                                .map(|(k, v)| (Value::from(k.as_str()), Value::from(v.as_str())))
+                                .collect();
                             (Value::from(s.as_str()), Value::Dict(Rc::new(opts)))
                         })
                         .collect(),

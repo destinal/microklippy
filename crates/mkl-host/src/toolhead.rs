@@ -392,7 +392,11 @@ impl Printer {
             } else {
                 let rt = m.seconds_to_clock(expire_timeout * 0.3) as u64;
                 let report_offset = i as f64 / ntr as f64;
-                (rt, tclock + (rt as f64 * report_offset + 0.5) as u64, (rt as f64 * 0.8 + 0.5) as u64)
+                (
+                    rt,
+                    tclock + (rt as f64 * report_offset + 0.5) as u64,
+                    (rt as f64 * 0.8 + 0.5) as u64,
+                )
             };
             setups.push(TrsyncSetup {
                 board: m.board,
@@ -739,7 +743,11 @@ impl Printer {
             "z" => format!("key{}", 581 + kind - 20),
             _ => format!("key{base}"),
         };
-        let key = if self.profile.nebula { format!("key{kind}") } else { axis_key(kind) };
+        let key = if self.profile.nebula {
+            format!("key{kind}")
+        } else {
+            axis_key(kind)
+        };
         match kind {
             20 => format!(r#"{{"code":"{key}", "msg":"Error during homing move: {arg}", "values": [{arg}]}}"#),
             21 => format!(r#"{{"code":"{key}", "msg":"Communication timeout during homing {arg}", "values": ["{arg}"]}}"#),

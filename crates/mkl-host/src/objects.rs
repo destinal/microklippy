@@ -41,7 +41,11 @@ pub enum AdcOwner {
 pub enum SensorKind {
     Thermistor(Thermistor),
     /// temperature_mcu: temp = base + adc * slope (set once the MCU's type is known)
-    Mcu { slope: f64, base: f64, mcu: usize },
+    Mcu {
+        slope: f64,
+        base: f64,
+        mcu: usize,
+    },
 }
 
 impl SensorKind {
@@ -270,9 +274,19 @@ impl Printer {
             }
             let m = self.mcu_of(&mcu)?;
             // the calibration follows the MCU's type, known once it has been identified
-            (SensorKind::Mcu { slope: 1., base: 0., mcu: m }, format!("{mcu}:ADC_TEMPERATURE"))
+            (
+                SensorKind::Mcu {
+                    slope: 1.,
+                    base: 0.,
+                    mcu: m,
+                },
+                format!("{mcu}:ADC_TEMPERATURE"),
+            )
         } else {
-            (SensorKind::Thermistor(self.thermistor_from(sec)?), self.cfg.get_str(sec, "sensor_pin")?)
+            (
+                SensorKind::Thermistor(self.thermistor_from(sec)?),
+                self.cfg.get_str(sec, "sensor_pin")?,
+            )
         };
         let adc = self.sensor_adc(&pin, &kind, min_temp, max_temp, AdcOwner::Sensor(idx))?;
         let _ = self.cfg.get(sec, "gcode_id");
@@ -293,15 +307,25 @@ impl Printer {
     /// temperature_mcu's _mcu_identify(): the slope and base for the MCU's type, then the ADC's limits.
     pub fn mcu_sensors_identified(&mut self) -> PResult<()> {
         for i in 0..self.obj.sensors.len() {
-            let SensorKind::Mcu { mcu, .. } = self.obj.sensors[i].kind else { continue };
+            let SensorKind::Mcu { mcu, .. } = self.obj.sensors[i].kind else {
+                continue;
+            };
             let d = self.mcus[mcu].dict.clone();
-            let mcu_type = d.constants.get("MCU").map(|v| v.trim_matches('"').to_string()).unwrap_or_default();
+            let mcu_type = d
+                .constants
+                .get("MCU")
+                .map(|v| v.trim_matches('"').to_string())
+                .unwrap_or_default();
             let adc_max = d.constant_f64("ADC_MAX").unwrap_or(4095.);
             let calc_base = |slope: f64, temp: f64, adc: f64| temp - adc * slope;
             let (slope, base) = if mcu_type.starts_with("gd32f303xe") && self.profile.creality {
                 let s = 3.3 / -0.004100;
                 (s, calc_base(s, 25., 1.45 / 3.3))
-            } else if mcu_type.starts_with("stm32f1") || mcu_type.starts_with("gd32f303") || mcu_type.starts_with("stm32f2") || mcu_type.starts_with("stm32f4") {
+            } else if mcu_type.starts_with("stm32f1")
+                || mcu_type.starts_with("gd32f303")
+                || mcu_type.starts_with("stm32f2")
+                || mcu_type.starts_with("stm32f4")
+            {
                 // config_stm32f1 (and its relatives without calibration values)
                 let s = 3.3 / -0.004300;
                 (s, calc_base(s, 25., 1.43 / 3.3))
@@ -313,8 +337,15 @@ impl Printer {
             };
             let _ = adc_max;
             self.obj.sensors[i].kind = SensorKind::Mcu { slope, base, mcu };
-            let (min_t, max_t, adc) = (self.obj.sensors[i].min_temp, self.obj.sensors[i].max_temp, self.obj.sensors[i].adc);
-            let a = [self.obj.sensors[i].kind.calc_adc(min_t), self.obj.sensors[i].kind.calc_adc(max_t)];
+            let (min_t, max_t, adc) = (
+                self.obj.sensors[i].min_temp,
+                self.obj.sensors[i].max_temp,
+                self.obj.sensors[i].adc,
+            );
+            let a = [
+                self.obj.sensors[i].kind.calc_adc(min_t),
+                self.obj.sensors[i].kind.calc_adc(max_t),
+            ];
             self.adcs[adc].min_sample = a[0].min(a[1]).max(0.);
             self.adcs[adc].max_sample = a[0].max(a[1]).min(1.);
             if self.adcs[adc].max_sample < self.adcs[adc].min_sample {
@@ -375,16 +406,26 @@ impl Printer {
     pub fn load_fan(&mut self, sec: &str) -> PResult<()> {
         let f = self.setup_fan_cfg(sec, 0.)?;
         self.part_fan = Some(f);
-        self.register_command("M106", |p, g| {
-            let s = g.get_float(p, "S", Some(255.))?;
-            let v = s.clamp(0., 255.) / 255.;
-            p.fan_at_last_move(p.part_fan.unwrap(), v as f32);
-            Ok(())
-        }, false, None)?;
-        self.register_command("M107", |p, _| {
-            p.fan_at_last_move(p.part_fan.unwrap(), 0.);
-            Ok(())
-        }, false, None)?;
+        self.register_command(
+            "M106",
+            |p, g| {
+                let s = g.get_float(p, "S", Some(255.))?;
+                let v = s.clamp(0., 255.) / 255.;
+                p.fan_at_last_move(p.part_fan.unwrap(), v as f32);
+                Ok(())
+            },
+            false,
+            None,
+        )?;
+        self.register_command(
+            "M107",
+            |p, _| {
+                p.fan_at_last_move(p.part_fan.unwrap(), 0.);
+                Ok(())
+            },
+            false,
+            None,
+        )?;
         Ok(())
     }
 
@@ -466,9 +507,21 @@ impl Printer {
     pub fn load_output_pin(&mut self, sec: &str) -> PResult<()> {
         let is_pwm = self.cfg.get_bool(sec, "pwm", Some(false))?.unwrap_or(false);
         let pin = self.cfg.get_str(sec, "pin")?;
-        let scale = if is_pwm { self.cfg.get_f64(sec, "scale", Some(1.))? } else { 1. };
-        let cycle_time = if is_pwm { self.cfg.get_f64(sec, "cycle_time", Some(0.100))? } else { 0.100 };
-        let hardware = if is_pwm { self.cfg.get_bool(sec, "hardware_pwm", Some(false))?.unwrap_or(false) } else { false };
+        let scale = if is_pwm {
+            self.cfg.get_f64(sec, "scale", Some(1.))?
+        } else {
+            1.
+        };
+        let cycle_time = if is_pwm {
+            self.cfg.get_f64(sec, "cycle_time", Some(0.100))?
+        } else {
+            0.100
+        };
+        let hardware = if is_pwm {
+            self.cfg.get_bool(sec, "hardware_pwm", Some(false))?.unwrap_or(false)
+        } else {
+            false
+        };
         if self.cfg.get(sec, "static_value").is_some() {
             return Err("output_pin static_value is not supported yet".into());
         }
@@ -522,7 +575,14 @@ impl Printer {
             fan: fan_index,
             cycle_time,
         });
-        self.register_mux_command("SET_PIN", "PIN", Some(&name), cmd_set_pin, idx, Some("Set the value of an output pin"))?;
+        self.register_mux_command(
+            "SET_PIN",
+            "PIN",
+            Some(&name),
+            cmd_set_pin,
+            idx,
+            Some("Set the value of an output pin"),
+        )?;
         Ok(())
     }
 
@@ -545,7 +605,11 @@ impl Printer {
         let pins = self.cfg.get_str(sec, "pins")?;
         // each pin as written: one without a chip name is on the main MCU
         // ("nozzle_mcu:PB5,PB2" is the nozzle board's PB5 and the main board's PB2)
-        let list: Vec<String> = pins.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let list: Vec<String> = pins
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         self.obj.multi_pins.push((name, list));
         Ok(())
     }
@@ -588,8 +652,22 @@ impl Printer {
         });
         self.mcus[mcu].callbacks.push(Cb::Buttons(idx));
         let short = sec.split_whitespace().last().unwrap_or("").to_string();
-        self.register_mux_command("QUERY_FILAMENT_SENSOR", "SENSOR", Some(&short), cmd_query_filament_sensor, idx, Some("Query the status of the Filament Sensor"))?;
-        self.register_mux_command("SET_FILAMENT_SENSOR", "SENSOR", Some(&short), cmd_set_filament_sensor, idx, Some("Sets the filament sensor on/off"))?;
+        self.register_mux_command(
+            "QUERY_FILAMENT_SENSOR",
+            "SENSOR",
+            Some(&short),
+            cmd_query_filament_sensor,
+            idx,
+            Some("Query the status of the Filament Sensor"),
+        )?;
+        self.register_mux_command(
+            "SET_FILAMENT_SENSOR",
+            "SENSOR",
+            Some(&short),
+            cmd_set_filament_sensor,
+            idx,
+            Some("Sets the filament sensor on/off"),
+        )?;
         Ok(())
     }
 
@@ -714,7 +792,13 @@ impl Printer {
         }
         let value = if x.heating { x.max_speed } else { 0. };
         // set_speed()
-        let mut value = if value <= 0. { 0. } else if value < x.min_speed { x.min_speed } else { value };
+        let mut value = if value <= 0. {
+            0.
+        } else if value < x.min_speed {
+            x.min_speed
+        } else {
+            value
+        };
         if x.target <= 0. {
             value = 0.;
         }
@@ -810,15 +894,20 @@ impl Printer {
             idle_gcode: Some(t),
             last_print_start: 0,
         });
-        self.register_command("SET_IDLE_TIMEOUT", |p, g| {
-            let cur = p.obj.idle.as_ref().map(|i| i.timeout).unwrap_or(600.);
-            let t = g.get_float_lim(p, "TIMEOUT", Some(cur), None, None, Some(0.), None)?;
-            if let Some(i) = p.obj.idle.as_mut() {
-                i.timeout = t;
-            }
-            p.respond_info(&format!("idle_timeout: Timeout set to {t:.2} s"), true);
-            Ok(())
-        }, false, Some("Set the idle timeout in seconds"))?;
+        self.register_command(
+            "SET_IDLE_TIMEOUT",
+            |p, g| {
+                let cur = p.obj.idle.as_ref().map(|i| i.timeout).unwrap_or(600.);
+                let t = g.get_float_lim(p, "TIMEOUT", Some(cur), None, None, Some(0.), None)?;
+                if let Some(i) = p.obj.idle.as_mut() {
+                    i.timeout = t;
+                }
+                p.respond_info(&format!("idle_timeout: Timeout set to {t:.2} s"), true);
+                Ok(())
+            },
+            false,
+            Some("Set the idle timeout in seconds"),
+        )?;
         Ok(())
     }
 
@@ -827,7 +916,11 @@ impl Printer {
     pub fn objects_status(&mut self, name: &str, eventtime: u64) -> Option<Value> {
         let r2 = |x: f64| (x * 100.).round() / 100.;
         if let Some(s) = self.obj.sensors.iter().find(|s| s.name == name) {
-            let (mn, mx) = if s.measured_min.is_finite() { (s.measured_min, s.measured_max) } else { (0., 0.) };
+            let (mn, mx) = if s.measured_min.is_finite() {
+                (s.measured_min, s.measured_max)
+            } else {
+                (0., 0.)
+            };
             return Some(Value::dict(vec![
                 ("temperature", Value::Float(r2(s.last_temp))),
                 ("measured_min_temp", Value::Float(r2(mn))),
@@ -844,11 +937,17 @@ impl Printer {
             ]));
         }
         if let Some(f) = self.obj.heater_fans.iter().find(|f| f.name == name) {
-            return Some(Value::dict(vec![("speed", Value::Float(self.obj.fans[f.fan].last_value)), ("rpm", Value::None)]));
+            return Some(Value::dict(vec![
+                ("speed", Value::Float(self.obj.fans[f.fan].last_value)),
+                ("rpm", Value::None),
+            ]));
         }
         if name == "fan" {
             if let Some(f) = self.part_fan {
-                return Some(Value::dict(vec![("speed", Value::Float(self.obj.fans[f].last_value)), ("rpm", Value::None)]));
+                return Some(Value::dict(vec![
+                    ("speed", Value::Float(self.obj.fans[f].last_value)),
+                    ("rpm", Value::None),
+                ]));
             }
         }
         if let Some(o) = self.obj.output_pins.iter().find(|o| o.name == name) {
@@ -862,12 +961,22 @@ impl Printer {
         }
         match name {
             "idle_timeout" => self.obj.idle.as_ref().map(|i| {
-                let pt = if i.state == "Printing" { secs(eventtime.saturating_sub(i.last_print_start)) } else { 0. };
-                Value::dict(vec![("state", Value::from(i.state.as_str())), ("printing_time", Value::Float(pt))])
+                let pt = if i.state == "Printing" {
+                    secs(eventtime.saturating_sub(i.last_print_start))
+                } else {
+                    0.
+                };
+                Value::dict(vec![
+                    ("state", Value::from(i.state.as_str())),
+                    ("printing_time", Value::Float(pt)),
+                ])
             }),
             "print_stats" => self.print_stats_status(eventtime),
             "virtual_sdcard" => self.vsd_status(),
-            "pause_resume" => self.obj.pause_resume.map(|p| Value::dict(vec![("is_paused", Value::Bool(p))])),
+            "pause_resume" => self
+                .obj
+                .pause_resume
+                .map(|p| Value::dict(vec![("is_paused", Value::Bool(p))])),
             "display_status" => {
                 let mut progress = self.obj.display_status.as_ref()?.progress;
                 let message = self.obj.display_status.as_ref()?.message.clone();
@@ -954,11 +1063,16 @@ impl Printer {
         self.obj.recover_velocity = v;
         self.register_command("PAUSE", cmd_pause, false, Some("Pauses the current print"))?;
         self.register_command("RESUME", cmd_resume, false, Some("Resumes the print from a pause"))?;
-        self.register_command("CLEAR_PAUSE", |p, _| {
-            p.obj.pause_resume = Some(false);
-            p.obj.pause_command_sent = false;
-            Ok(())
-        }, false, Some("Clears the current paused state without resuming the print"))?;
+        self.register_command(
+            "CLEAR_PAUSE",
+            |p, _| {
+                p.obj.pause_resume = Some(false);
+                p.obj.pause_command_sent = false;
+                Ok(())
+            },
+            false,
+            Some("Clears the current paused state without resuming the print"),
+        )?;
         self.register_command("CANCEL_PRINT", cmd_cancel_print, false, Some("Cancel the current print"))?;
         Ok(())
     }
@@ -995,7 +1109,10 @@ impl Printer {
 
 fn cmd_pause(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     if p.obj.pause_resume == Some(true) {
-        let m = p.cx_raw(r#"{"code":"key211", "msg": "Print already paused", "values": []}"#.into(), "Print already paused".into());
+        let m = p.cx_raw(
+            r#"{"code":"key211", "msg": "Print already paused", "values": []}"#.into(),
+            "Print already paused".into(),
+        );
         p.respond_info(&m, true);
         return Ok(());
     }
@@ -1010,17 +1127,25 @@ fn cmd_pause(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
 
 fn cmd_resume(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     if p.obj.pause_resume != Some(true) {
-        let m = p.cx_raw(r#"{"code": "key16", "msg": "Print is not paused, resume aborted"}"#.into(), "Print is not paused, resume aborted".into());
+        let m = p.cx_raw(
+            r#"{"code": "key16", "msg": "Print is not paused, resume aborted"}"#.into(),
+            "Print is not paused, resume aborted".into(),
+        );
         p.respond_info(&m, true);
         return Ok(());
     }
     let velocity = g.get_float(p, "VELOCITY", Some(p.obj.recover_velocity))?;
-    p.run_script(&format!("RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED={velocity:.4}"))?;
+    p.run_script(&format!(
+        "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED={velocity:.4}"
+    ))?;
     p.send_resume_command()?;
     p.obj.pause_resume = Some(false);
     if p.profile.creality {
         let path = format!("{}/print_file_name.json", crate::creality::USERDATA);
-        if let Some(mut j) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
+        if let Some(mut j) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
             if let Some(o) = j.as_object_mut() {
                 o.insert("variable_z_safe_pause".into(), serde_json::json!(0));
             }
@@ -1047,9 +1172,21 @@ fn cmd_cancel_print(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
 
 fn cmd_set_pin(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let i = g.arg;
-    let (scale, is_pwm, fan) = (p.obj.output_pins[i].scale, p.obj.output_pins[i].is_pwm, p.obj.output_pins[i].fan);
+    let (scale, is_pwm, fan) = (
+        p.obj.output_pins[i].scale,
+        p.obj.output_pins[i].is_pwm,
+        p.obj.output_pins[i].fan,
+    );
     let value = g.get_float_lim(p, "VALUE", None, Some(0.), Some(scale), None, None)? / scale;
-    let _cycle = g.get_float_lim(p, "CYCLE_TIME", Some(p.obj.output_pins[i].cycle_time), None, Some(5.), Some(0.), None)?;
+    let _cycle = g.get_float_lim(
+        p,
+        "CYCLE_TIME",
+        Some(p.obj.output_pins[i].cycle_time),
+        None,
+        Some(5.),
+        Some(0.),
+        None,
+    )?;
     if !is_pwm && value != 0. && value != 1. {
         return Err("Invalid pin value".into());
     }
@@ -1077,7 +1214,9 @@ fn cmd_set_temperature_fan_target(p: &mut Printer, g: &mut GCmd) -> PResult<()> 
     let min_speed = g.get_float(p, "MIN_SPEED", Some(p.obj.temp_fans[i].min_speed))?;
     let max_speed = g.get_float(p, "MAX_SPEED", Some(p.obj.temp_fans[i].max_speed))?;
     if min_speed > max_speed {
-        return Err(format!("Requested min speed ({min_speed:.1}) is greater than max speed ({max_speed:.1})"));
+        return Err(format!(
+            "Requested min speed ({min_speed:.1}) is greater than max speed ({max_speed:.1})"
+        ));
     }
     let f = &mut p.obj.temp_fans[i];
     f.target = temp;

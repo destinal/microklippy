@@ -32,8 +32,21 @@ pub const REGISTERS: &[(&str, u8)] = &[
 ];
 
 pub const READ_REGISTERS: &[&str] = &[
-    "GCONF", "GSTAT", "IFCNT", "OTP_READ", "IOIN", "FACTORY_CONF", "TSTEP", "MSCNT", "MSCURACT", "CHOPCONF", "DRV_STATUS",
-    "PWMCONF", "PWM_SCALE", "PWM_AUTO", "SG_RESULT",
+    "GCONF",
+    "GSTAT",
+    "IFCNT",
+    "OTP_READ",
+    "IOIN",
+    "FACTORY_CONF",
+    "TSTEP",
+    "MSCNT",
+    "MSCURACT",
+    "CHOPCONF",
+    "DRV_STATUS",
+    "PWMCONF",
+    "PWM_SCALE",
+    "PWM_AUTO",
+    "SG_RESULT",
 ];
 
 /// (register, field, mask) of the TMC2209.
@@ -192,7 +205,11 @@ impl Fields {
 
     /// pretty_format(): "NAME:      0000abcd field=value ...".
     pub fn pretty_format(&self, reg: &str, value: u32) -> String {
-        let mut fields: Vec<(u32, &str)> = FIELDS.iter().filter(|(r, _, _)| *r == reg).map(|(_, f, m)| (*m, *f)).collect();
+        let mut fields: Vec<(u32, &str)> = FIELDS
+            .iter()
+            .filter(|(r, _, _)| *r == reg)
+            .map(|(_, f, m)| (*m, *f))
+            .collect();
         fields.sort();
         let mut out = format!("{:<11} {:08x}", format!("{reg}:"), value);
         for (_, f) in fields {
@@ -241,7 +258,15 @@ pub fn encode_read(sync: u8, addr: u8, reg: u8) -> Vec<u8> {
 }
 
 pub fn encode_write(sync: u8, addr: u8, reg: u8, val: u32) -> Vec<u8> {
-    let mut msg = vec![sync, addr, reg, (val >> 24) as u8, (val >> 16) as u8, (val >> 8) as u8, val as u8];
+    let mut msg = vec![
+        sync,
+        addr,
+        reg,
+        (val >> 24) as u8,
+        (val >> 16) as u8,
+        (val >> 8) as u8,
+        val as u8,
+    ];
     msg.push(crc8(&msg));
     add_serial_bits(&msg)
 }
@@ -255,7 +280,9 @@ pub fn decode_read(reg: u8, data: &[u8]) -> Option<u32> {
     for (i, &d) in data.iter().enumerate() {
         mval |= (d as u128) << (i * 8);
     }
-    let val = ((((mval >> 31) & 0xff) << 24) | (((mval >> 41) & 0xff) << 16) | (((mval >> 51) & 0xff) << 8) | ((mval >> 61) & 0xff)) as u32;
+    let val =
+        ((((mval >> 31) & 0xff) << 24) | (((mval >> 41) & 0xff) << 16) | (((mval >> 51) & 0xff) << 8) | ((mval >> 61) & 0xff))
+            as u32;
     if encode_write(0x05, 0xff, reg, val) != data {
         return None;
     }

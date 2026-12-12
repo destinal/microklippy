@@ -50,10 +50,25 @@ impl Printer {
             z_position_endstop,
             ..Default::default()
         });
-        self.register_command("MANUAL_PROBE", cmd_manual_probe, false, Some("Start manual probe helper script"))?;
+        self.register_command(
+            "MANUAL_PROBE",
+            cmd_manual_probe,
+            false,
+            Some("Start manual probe helper script"),
+        )?;
         if z_position_endstop.is_some() {
-            self.register_command("Z_ENDSTOP_CALIBRATE", cmd_z_endstop_calibrate, false, Some("Calibrate a Z endstop"))?;
-            self.register_command("Z_OFFSET_APPLY_ENDSTOP", cmd_z_offset_apply_endstop, false, Some("Adjust the z endstop_position"))?;
+            self.register_command(
+                "Z_ENDSTOP_CALIBRATE",
+                cmd_z_endstop_calibrate,
+                false,
+                Some("Calibrate a Z endstop"),
+            )?;
+            self.register_command(
+                "Z_OFFSET_APPLY_ENDSTOP",
+                cmd_z_offset_apply_endstop,
+                false,
+                Some("Adjust the z endstop_position"),
+            )?;
         }
         Ok(())
     }
@@ -103,7 +118,10 @@ impl Printer {
         self.register_command("NEXT", cmd_accept, false, None)?;
         self.register_command("ABORT", cmd_abort, false, Some("Abort manual Z probing tool"))?;
         self.register_command("TESTZ", cmd_testz, false, Some("Move to new Z height"))?;
-        self.respond_info("Starting manual Z probe. Use TESTZ to adjust position.\nFinish with ACCEPT or ABORT command.", true);
+        self.respond_info(
+            "Starting manual Z probe. Use TESTZ to adjust position.\nFinish with ACCEPT or ABORT command.",
+            true,
+        );
         let start_position = self.th.commanded_pos;
         self.manual_probe.as_mut().unwrap().helper = Some(Helper {
             finalize,
@@ -169,7 +187,10 @@ impl Printer {
         m.z_position = Some(z_pos);
         m.z_position_lower = prev_val;
         m.z_position_upper = next_val;
-        self.respond_info(&format!("Z position: {} --> {z_pos:.3} <-- {}", s(prev_val), s(next_val)), true);
+        self.respond_info(
+            &format!("Z position: {} --> {z_pos:.3} <-- {}", s(prev_val), s(next_val)),
+            true,
+        );
     }
 
     fn mp_finalize(&mut self, success: bool) -> PResult<()> {
@@ -234,7 +255,10 @@ fn cmd_accept(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     let pos = p.th.commanded_pos;
     let start = p.mp_helper().start_position;
     if pos[..2] != start[..2] || pos[2] >= start[2] {
-        p.respond_info("Manual probe failed! Use TESTZ commands to position the\nnozzle prior to running ACCEPT.", true);
+        p.respond_info(
+            "Manual probe failed! Use TESTZ commands to position the\nnozzle prior to running ACCEPT.",
+            true,
+        );
         return p.mp_finalize(false);
     }
     p.mp_finalize(true)

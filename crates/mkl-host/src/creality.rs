@@ -45,7 +45,11 @@ impl Profile {
             id: id.to_string(),
             creality: id.starts_with("creality"),
             nebula: id.starts_with("creality-nebula"),
-            klipper_path: if id.starts_with("creality") { "/usr/share/klipper".into() } else { String::new() },
+            klipper_path: if id.starts_with("creality") {
+                "/usr/share/klipper".into()
+            } else {
+                String::new()
+            },
             reason,
         };
         if let Some(a) = arg {
@@ -67,7 +71,10 @@ impl Profile {
             }
         }
         if cfg_text.contains("[prtouch_v2]") && (cfg_text.contains("[z_compensate]") || cfg_text.contains("[bltouch]")) {
-            return mk("creality-nebula/1.1.0", "printer.cfg has [prtouch_v2] with [z_compensate] or [bltouch]".into());
+            return mk(
+                "creality-nebula/1.1.0",
+                "printer.cfg has [prtouch_v2] with [z_compensate] or [bltouch]".into(),
+            );
         }
         if cfg_text.contains("[prtouch_v2]") {
             return mk("creality-k1/1.3.3", "printer.cfg has [prtouch_v2]".into());
@@ -180,7 +187,12 @@ impl Printer {
 
     /// gcode.py's set_temperature(): M104/M109/M140/M190 targets kept for the power-loss resume.
     pub fn creality_note_temperature(&mut self, key: &str, line: &str) {
-        let Some(v) = line.trim_end_matches('\n').rsplit('S').next().and_then(|s| s.trim().parse::<f64>().ok()) else {
+        let Some(v) = line
+            .trim_end_matches('\n')
+            .rsplit('S')
+            .next()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+        else {
             return;
         };
         if key == "extruder" && v < 170. {
@@ -202,7 +214,9 @@ impl Printer {
     pub fn creality_save_z_safe_pause(&mut self, v: &Value) {
         let path = format!("{USERDATA}/print_file_name.json");
         let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let Ok(mut j) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+        let Ok(mut j) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return;
+        };
         if let Some(o) = j.as_object_mut() {
             let val = match v {
                 Value::Int(i) => serde_json::json!(i),
@@ -274,7 +288,11 @@ impl Printer {
             "get_mesh" if self.bed_mesh.is_some() => self.bed_mesh_get_mesh(),
             "update_mesh" if self.bed_mesh.is_some() => self.bed_mesh_update_mesh(params)?,
             "getBootLoaderVersion" if pr => {
-                let v = self.mcus.first().and_then(|m| m.dict.constants.get("software_version").cloned()).unwrap_or_default();
+                let v = self
+                    .mcus
+                    .first()
+                    .and_then(|m| m.dict.constants.get("software_version").cloned())
+                    .unwrap_or_default();
                 dict(vec![("software_version", Value::from(v.trim_matches('"')))])
             }
             "pause_resume/set_print_first_layer" if pr => {
@@ -316,7 +334,10 @@ impl Printer {
         let mut file_state = false;
         let mut eeprom_state = false;
         if std::path::Path::new(&path).exists() {
-            match std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+            match std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            {
                 Some(j) => file_state = is_truthy(&j),
                 None => {
                     let _ = std::fs::remove_file(&path);
@@ -348,7 +369,10 @@ impl Printer {
         if std::path::Path::new(&eo).exists() && (!file_state || !eeprom_state) {
             let _ = std::fs::remove_file(&eo);
         }
-        dict(vec![("file_state", Value::Bool(file_state)), ("eeprom_state", Value::Bool(eeprom_state))])
+        dict(vec![
+            ("file_state", Value::Bool(file_state)),
+            ("eeprom_state", Value::Bool(eeprom_state)),
+        ])
     }
 
     // ---- custom_macro
@@ -371,28 +395,57 @@ impl Printer {
             return self.load_custom_macro_nebula(sec, cm);
         }
         self.cr.custom_macro = Some(cm);
-        self.register_command("CX_PRINT_LEVELING_CALIBRATION", |p, _| p.run_script("CHECK_BED_MESH AUTO_G29=1"), false,
-            Some("Start Print function,three parameter:EXTRUDER_TEMP(180-300),BED_TEMP(0-100),CALIBRATION(0 or 1)"))?;
-        self.register_command("CX_CLEAN_CALIBRATION_FLAGS", |p, _| {
-            if let Some(c) = p.cr.custom_macro.as_mut() {
-                c.leveling_calibration = 0;
-            }
-            Ok(())
-        }, false, Some("Clean calibration flags"))?;
-        self.register_command("CX_PRINT_DRAW_ONE_LINE", cmd_cx_print_draw_one_line, false, Some("Draw one line before printing"))?;
+        self.register_command(
+            "CX_PRINT_LEVELING_CALIBRATION",
+            |p, _| p.run_script("CHECK_BED_MESH AUTO_G29=1"),
+            false,
+            Some("Start Print function,three parameter:EXTRUDER_TEMP(180-300),BED_TEMP(0-100),CALIBRATION(0 or 1)"),
+        )?;
+        self.register_command(
+            "CX_CLEAN_CALIBRATION_FLAGS",
+            |p, _| {
+                if let Some(c) = p.cr.custom_macro.as_mut() {
+                    c.leveling_calibration = 0;
+                }
+                Ok(())
+            },
+            false,
+            Some("Clean calibration flags"),
+        )?;
+        self.register_command(
+            "CX_PRINT_DRAW_ONE_LINE",
+            cmd_cx_print_draw_one_line,
+            false,
+            Some("Draw one line before printing"),
+        )?;
         self.register_command("CX_ROUGH_G28", cmd_cx_rough_g28, false, Some("rough G28"))?;
-        self.register_command("CX_NOZZLE_CLEAR", |p, _| {
-            let (et, bt) = p.cr.custom_macro.as_ref().unwrap().print_temps();
-            let g28 = p.cr.custom_macro.as_ref().unwrap().g28_ext_temp;
-            let s = format!("NOZZLE_CLEAR HOT_MIN_TEMP={} HOT_MAX_TEMP={} BED_MAX_TEMP={}", g28 as i64, (et - 20.) as i64, bt as i64);
-            p.run_script(&s)
-        }, false, Some("nozzle clear with temperature"))?;
-        self.register_command("SET_QMODE_FLAG", |p, g| {
-            let f = g.get_int_lim(p, "FLAG", Some(1), Some(0), Some(1))?;
-            p.cr.custom_macro.as_mut().unwrap().qmode_flag = f;
-            p.respond_info(&format!("[cmd_SET_QMODE_FLAG] self.qmode_flag={f}"), true);
-            Ok(())
-        }, false, Some("set qmode flag"))?;
+        self.register_command(
+            "CX_NOZZLE_CLEAR",
+            |p, _| {
+                let (et, bt) = p.cr.custom_macro.as_ref().unwrap().print_temps();
+                let g28 = p.cr.custom_macro.as_ref().unwrap().g28_ext_temp;
+                let s = format!(
+                    "NOZZLE_CLEAR HOT_MIN_TEMP={} HOT_MAX_TEMP={} BED_MAX_TEMP={}",
+                    g28 as i64,
+                    (et - 20.) as i64,
+                    bt as i64
+                );
+                p.run_script(&s)
+            },
+            false,
+            Some("nozzle clear with temperature"),
+        )?;
+        self.register_command(
+            "SET_QMODE_FLAG",
+            |p, g| {
+                let f = g.get_int_lim(p, "FLAG", Some(1), Some(0), Some(1))?;
+                p.cr.custom_macro.as_mut().unwrap().qmode_flag = f;
+                p.respond_info(&format!("[cmd_SET_QMODE_FLAG] self.qmode_flag={f}"), true);
+                Ok(())
+            },
+            false,
+            Some("set qmode flag"),
+        )?;
         Ok(())
     }
 
@@ -407,13 +460,23 @@ impl Printer {
             false,
             Some("Start Print function,three parameter:EXTRUDER_TEMP(180-300),BED_TEMP(30-100),CALIBRATION(0 or 1)"),
         )?;
-        self.register_command("CX_CLEAN_CALIBRATION_FLAGS", |p, _| {
-            if let Some(c) = p.cr.custom_macro.as_mut() {
-                c.leveling_calibration = 0;
-            }
-            Ok(())
-        }, false, Some("Clean calibration flags"))?;
-        self.register_command("CX_PRINT_DRAW_ONE_LINE", cmd_cx_print_draw_one_line_nebula, false, Some("Draw one line before printing"))?;
+        self.register_command(
+            "CX_CLEAN_CALIBRATION_FLAGS",
+            |p, _| {
+                if let Some(c) = p.cr.custom_macro.as_mut() {
+                    c.leveling_calibration = 0;
+                }
+                Ok(())
+            },
+            false,
+            Some("Clean calibration flags"),
+        )?;
+        self.register_command(
+            "CX_PRINT_DRAW_ONE_LINE",
+            cmd_cx_print_draw_one_line_nebula,
+            false,
+            Some("Draw one line before printing"),
+        )?;
         Ok(())
     }
 
@@ -463,27 +526,47 @@ impl Printer {
         }
         ff.which_fan = (1 << fan_num) - 1;
         self.cr.fan_feedback = Some(ff);
-        self.register_command("QUERY_FAN_CHECK", |p, _| {
-            let s = p.fan_feedback_status();
-            let text = s.repr();
-            p.respond_info(&text, true);
-            Ok(())
-        }, false, Some("Check CXSW Special Fan Status"))?;
+        self.register_command(
+            "QUERY_FAN_CHECK",
+            |p, _| {
+                let s = p.fan_feedback_status();
+                let text = s.repr();
+                p.respond_info(&text, true);
+                Ok(())
+            },
+            false,
+            Some("Check CXSW Special Fan Status"),
+        )?;
         Ok(())
     }
 
     pub fn fan_feedback_status(&self) -> Value {
         match self.cr.fan_feedback.as_ref().and_then(|f| f.status) {
-            Some(s) => dict((0..5).map(|i| (["fan0_speed", "fan1_speed", "fan2_speed", "fan3_speed", "fan4_speed"][i], Value::Int(s[i]))).collect()),
+            Some(s) => dict(
+                (0..5)
+                    .map(|i| {
+                        (
+                            ["fan0_speed", "fan1_speed", "fan2_speed", "fan3_speed", "fan4_speed"][i],
+                            Value::Int(s[i]),
+                        )
+                    })
+                    .collect(),
+            ),
             None => dict(vec![]),
         }
     }
 
     /// The timer: every 2 s (5 s while printing), each fan check is asked.
     pub fn fan_feedback_timer(p: &mut Printer, _arg: usize, t: u64) -> u64 {
-        let Some(ff) = &p.cr.fan_feedback else { return crate::klippy::NEVER };
+        let Some(ff) = &p.cr.fan_feedback else {
+            return crate::klippy::NEVER;
+        };
         let printing = p.obj.print_stats.as_ref().is_some_and(|s| s.state == "printing");
-        let next = t + mkl_time::secs(if printing { ff.print_delay_time } else { ff.current_delay_time });
+        let next = t + mkl_time::secs(if printing {
+            ff.print_delay_time
+        } else {
+            ff.current_delay_time
+        });
         let which = ff.which_fan;
         let checks: Vec<(usize, u8)> = ff.checks.iter().map(|c| (c.mcu, c.oid)).collect();
         for (mcu, oid) in checks {
@@ -496,7 +579,9 @@ impl Printer {
         let oid = msg.int("oid") as u8;
         let mcus = &self.mcus;
         let Some(ff) = self.cr.fan_feedback.as_mut() else { return };
-        let Some(c) = ff.checks.iter().find(|c| c.oid == oid && mcus[c.mcu].board == board) else { return };
+        let Some(c) = ff.checks.iter().find(|c| c.oid == oid && mcus[c.mcu].board == board) else {
+            return;
+        };
         let mut st = ff.status.unwrap_or([0; 5]);
         match c.slot {
             0 => st[0] = msg.int("fan0_speed"),
@@ -521,8 +606,14 @@ impl Printer {
         }
         let queue = self.alloc_queue_pub(mcu);
         for (i, oid) in oids.iter().enumerate() {
-            let busarg = if bus.is_empty() { String::new() } else { format!(" i2c_bus={bus}") };
-            self.mcus[mcu].config_cmds.push(format!("config_i2c oid={oid}{busarg} rate={speed} address={}", 0x50 + i));
+            let busarg = if bus.is_empty() {
+                String::new()
+            } else {
+                format!(" i2c_bus={bus}")
+            };
+            self.mcus[mcu]
+                .config_cmds
+                .push(format!("config_i2c oid={oid}{busarg} rate={speed} address={}", 0x50 + i));
         }
         self.cr.eeprom = Some(Eeprom {
             name: name.clone(),
@@ -536,15 +627,52 @@ impl Printer {
             if n.is_none() && name != "bl24c16f" && self.cfg.has_section("bl24c16f") {
                 continue;
             }
-            let reg = |p: &mut Printer, c: &str, h: crate::gcode::Handler, help: Option<&str>| p.register_mux_command(c, "CHIP", n, h, 0, help);
-            reg(self, "EEPROM_DEBUG_READ", cmd_eeprom_debug_read, Some("Read data bytes from eeprom"))?;
-            reg(self, "EEPROM_DEBUG_WRITE_BYTE", cmd_eeprom_write_byte, Some("Write byte data to eeprom"))?;
-            reg(self, "EEPROM_DEBUG_WRITE_INT", cmd_eeprom_write_int, Some("Write int (4 byte) data to eeprom"))?;
-            reg(self, "EEPROM_DEBUG_WRITE_FLOAT", cmd_eeprom_write_float, Some("Write float (4 byte) data to eeprom"))?;
+            let reg = |p: &mut Printer, c: &str, h: crate::gcode::Handler, help: Option<&str>| {
+                p.register_mux_command(c, "CHIP", n, h, 0, help)
+            };
+            reg(
+                self,
+                "EEPROM_DEBUG_READ",
+                cmd_eeprom_debug_read,
+                Some("Read data bytes from eeprom"),
+            )?;
+            reg(
+                self,
+                "EEPROM_DEBUG_WRITE_BYTE",
+                cmd_eeprom_write_byte,
+                Some("Write byte data to eeprom"),
+            )?;
+            reg(
+                self,
+                "EEPROM_DEBUG_WRITE_INT",
+                cmd_eeprom_write_int,
+                Some("Write int (4 byte) data to eeprom"),
+            )?;
+            reg(
+                self,
+                "EEPROM_DEBUG_WRITE_FLOAT",
+                cmd_eeprom_write_float,
+                Some("Write float (4 byte) data to eeprom"),
+            )?;
             reg(self, "EEPROM_READ", cmd_eeprom_read, Some("Read data bytes from eeprom"))?;
-            reg(self, "EEPROM_WRITE_BYTE", cmd_eeprom_write_byte, Some("Write byte data to eeprom"))?;
-            reg(self, "EEPROM_WRITE_INT", cmd_eeprom_write_int, Some("Write int (4 byte) data to eeprom"))?;
-            reg(self, "EEPROM_WRITE_FLOAT", cmd_eeprom_write_float, Some("Write float (4 byte) data to eeprom"))?;
+            reg(
+                self,
+                "EEPROM_WRITE_BYTE",
+                cmd_eeprom_write_byte,
+                Some("Write byte data to eeprom"),
+            )?;
+            reg(
+                self,
+                "EEPROM_WRITE_INT",
+                cmd_eeprom_write_int,
+                Some("Write int (4 byte) data to eeprom"),
+            )?;
+            reg(
+                self,
+                "EEPROM_WRITE_FLOAT",
+                cmd_eeprom_write_float,
+                Some("Write float (4 byte) data to eeprom"),
+            )?;
             reg(self, "EEPROM_IS_FIRST_USED", cmd_eeprom_is_first_used, None)?;
             reg(self, "EEPROM_POS", cmd_eeprom_pos, None)?;
             reg(self, "EEPROM_PRINTER_INFO", cmd_eeprom_printer_info, None)?;
@@ -598,9 +726,11 @@ impl Printer {
             (
                 "available_sensors",
                 Value::from(
-                    self.obj.sensor_order
+                    self.obj
+                        .sensor_order
                         .iter()
-                        .map(|s| Value::from(s.as_str()))                        .collect::<Vec<_>>(),
+                        .map(|s| Value::from(s.as_str()))
+                        .collect::<Vec<_>>(),
                 ),
             ),
         ];
@@ -773,7 +903,12 @@ fn cmd_cx_print_draw_one_line(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
 fn cmd_cx_print_leveling_calibration_nebula(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let (def_e, def_b, diff, flags) = {
         let c = p.cr.custom_macro.as_ref().unwrap();
-        (c.default_extruder_temp, c.default_bed_temp, c.temp_diff, c.calibration_zoffset_flags)
+        (
+            c.default_extruder_temp,
+            c.default_bed_temp,
+            c.temp_diff,
+            c.calibration_zoffset_flags,
+        )
     };
     let mut et = g.get_float_lim(p, "EXTRUDER_TEMP", Some(def_e), Some(180.), Some(320.), None, None)?;
     if et < 220. {
@@ -938,11 +1073,19 @@ fn cmd_eeprom_write_int(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     }
     let addr = int0(p, g, "ADDR", 0, 2047)? as usize;
     let val = int0(p, g, "VAL", 0, 4294967296)? as u64;
-    let vals = [(val & 0xff) as u8, ((val >> 8) & 0xff) as u8, ((val >> 16) & 0xff) as u8, ((val >> 24) & 0xff) as u8];
+    let vals = [
+        (val & 0xff) as u8,
+        ((val >> 8) & 0xff) as u8,
+        ((val >> 16) & 0xff) as u8,
+        ((val >> 24) & 0xff) as u8,
+    ];
     if debug {
         p.respond_info(&format!("EEPROM_DEBUG_WRITE_INT : val = {val}"), true);
         p.respond_info(
-            &format!("EEPROM_DEBUG_WRITE_INT : ADDR[0x{addr:x}] = 0x{:02x} 0x{:02x} 0x{:02x} 0x{:02x}", vals[0], vals[1], vals[2], vals[3]),
+            &format!(
+                "EEPROM_DEBUG_WRITE_INT : ADDR[0x{addr:x}] = 0x{:02x} 0x{:02x} 0x{:02x} 0x{:02x}",
+                vals[0], vals[1], vals[2], vals[3]
+            ),
             true,
         );
     }
@@ -956,7 +1099,10 @@ fn cmd_eeprom_write_float(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     if g.command.starts_with("EEPROM_DEBUG") {
         p.respond_info(&format!("EEPROM_DEBUG_WRITE_FLOAT : val = {val:.6}"), true);
         p.respond_info(
-            &format!("EEPROM_DEBUG_WRITE_FLOAT : ADDR[0x{addr:x}] = 0x{:02x} 0x{:02x} 0x{:02x} 0x{:02x}", b[0], b[1], b[2], b[3]),
+            &format!(
+                "EEPROM_DEBUG_WRITE_FLOAT : ADDR[0x{addr:x}] = 0x{:02x} 0x{:02x} 0x{:02x} 0x{:02x}",
+                b[0], b[1], b[2], b[3]
+            ),
             true,
         );
     }

@@ -425,7 +425,9 @@ impl MotionCore {
         };
         let end = tq.append(&m);
         if let Err(e) = tmp.generate(&tq, end, &mut s.sc) {
-            let _ = self.tx.send(FromMotion::Error(format!("Internal error in stepcompress: {e}")));
+            let _ = self
+                .tx
+                .send(FromMotion::Error(format!("Internal error in stepcompress: {e}")));
         }
         // the board moved by the solver's whole steps; the commanded position stays
         let moved = tmp.commanded_pos();
@@ -459,7 +461,11 @@ impl MotionCore {
     /// calibrate_clock(): the line from print time to this board's clock, re-fitted so that it
     /// meets the board's own clock estimate a few seconds ahead.
     fn secondary_calibrate(&mut self, board: BoardId, print_time: u64, t: u64) {
-        let Some(main) = self.boards.first().and_then(|b| b.clock.as_ref().map(|c| (c.estimate(), b.print_map))) else {
+        let Some(main) = self
+            .boards
+            .first()
+            .and_then(|b| b.clock.as_ref().map(|c| (c.estimate(), b.print_map)))
+        else {
             return;
         };
         let (mest, mmap) = main;
@@ -585,7 +591,12 @@ impl MotionCore {
             }),
             ToMotion::FanSpeed { fan, value } => self.fan_speed(fan, self.print_time, value),
             ToMotion::FanSpeedAt { fan, print_time, value } => self.fan_speed(fan, print_time, value),
-            ToMotion::ForceMove { stepper, dist, speed, accel } => self.force_move(stepper, dist, speed, accel),
+            ToMotion::ForceMove {
+                stepper,
+                dist,
+                speed,
+                accel,
+            } => self.force_move(stepper, dist, speed, accel),
             ToMotion::SetMoveCount { board, moves } => {
                 self.boards[board].ssync = Some(StepperSync::new(moves));
             }
@@ -609,7 +620,11 @@ impl MotionCore {
                     self.send_up(FromMotion::Error(e.to_string()));
                 }
             }
-            ToMotion::EnableSteppers { steppers, on, print_time } => {
+            ToMotion::EnableSteppers {
+                steppers,
+                on,
+                print_time,
+            } => {
                 for i in steppers {
                     if on {
                         self.motor_enable(i, print_time);

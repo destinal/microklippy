@@ -294,9 +294,7 @@ pub fn py_eq(a: &Value, b: &Value) -> bool {
         (Undefined, Undefined) | (None, None) | (Printer, Printer) => true,
         (Str(x), Str(y)) => x == y,
         (List(x), List(y)) | (Tuple(x), Tuple(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| py_eq(p, q)),
-        (Dict(x), Dict(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| Value::dict_get(y, k).is_some_and(|w| py_eq(v, &w)))
-        }
+        (Dict(x), Dict(y)) => x.len() == y.len() && x.iter().all(|(k, v)| Value::dict_get(y, k).is_some_and(|w| py_eq(v, &w))),
         (Namespace(x), Namespace(y)) => Rc::ptr_eq(x, y),
         (Obj(x), Obj(y)) => Rc::ptr_eq(x, y),
         _ => match (a.as_f64(), b.as_f64()) {

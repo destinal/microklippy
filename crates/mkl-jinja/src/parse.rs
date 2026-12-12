@@ -100,8 +100,8 @@ impl core::fmt::Display for SyntaxError {
 }
 
 const OPS: [&str; 30] = [
-    "**", "//", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", "[", "]", "{", "}", ",", ".",
-    ":", "|", "~", ";", "!", "?", "&", "^",
+    "**", "//", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", "[", "]", "{", "}", ",", ".", ":", "|",
+    "~", ";", "!", "?", "&", "^",
 ];
 
 fn lex_expr(src: &str, line: usize) -> Result<Vec<Tok>, SyntaxError> {
@@ -123,13 +123,21 @@ fn lex_expr(src: &str, line: usize) -> Result<Vec<Tok>, SyntaxError> {
             out.push(Tok::Name(src[s..i].to_string()));
             continue;
         }
-        if c.is_ascii_digit() || (c == b'.' && i + 1 < b.len() && b[i + 1].is_ascii_digit() && !matches!(out.last(), Some(Tok::Name(_)) | Some(Tok::Op(")")) | Some(Tok::Op("]")))) {
+        if c.is_ascii_digit()
+            || (c == b'.'
+                && i + 1 < b.len()
+                && b[i + 1].is_ascii_digit()
+                && !matches!(out.last(), Some(Tok::Name(_)) | Some(Tok::Op(")")) | Some(Tok::Op("]"))))
+        {
             let s = i;
             let mut float = false;
             while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'_') {
                 i += 1;
             }
-            if i < b.len() && b[i] == b'.' && (i + 1 >= b.len() || b[i + 1].is_ascii_digit() || !(b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'_')) {
+            if i < b.len()
+                && b[i] == b'.'
+                && (i + 1 >= b.len() || b[i + 1].is_ascii_digit() || !(b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'_'))
+            {
                 float = true;
                 i += 1;
                 while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'_') {
@@ -213,7 +221,10 @@ struct P {
 
 impl P {
     fn err<T>(&self, m: impl Into<String>) -> Result<T, SyntaxError> {
-        Err(SyntaxError { msg: m.into(), line: self.line })
+        Err(SyntaxError {
+            msg: m.into(),
+            line: self.line,
+        })
     }
     fn peek(&self) -> Option<&Tok> {
         self.toks.get(self.pos)
@@ -278,7 +289,11 @@ impl P {
         if self.is_name("if") {
             self.pos += 1;
             let cond = self.or_expr()?;
-            let other = if self.eat_name("else") { Some(Box::new(self.expr()?)) } else { None };
+            let other = if self.eat_name("else") {
+                Some(Box::new(self.expr()?))
+            } else {
+                None
+            };
             return Ok(Expr::Cond(Box::new(cond), Box::new(e), other));
         }
         Ok(e)
@@ -602,7 +617,11 @@ fn split(src: &str) -> Result<Vec<Piece>, SyntaxError> {
             }
             let Some(rel) = src[start..].find(close) else {
                 return Err(SyntaxError {
-                    msg: if kind == b'%' { "unexpected end of template, expected '%}'".into() } else { "missing end of comment tag".into() },
+                    msg: if kind == b'%' {
+                        "unexpected end of template, expected '%}'".into()
+                    } else {
+                        "missing end of comment tag".into()
+                    },
                     line: line_at(i),
                 });
             };
@@ -741,12 +760,20 @@ impl Builder {
         match kw {
             "set" => {
                 let Some(eq) = find_assign(rest) else {
-                    return Err(SyntaxError { msg: "block set is not supported".into(), line });
+                    return Err(SyntaxError {
+                        msg: "block set is not supported".into(),
+                        line,
+                    });
                 };
                 let lhs = rest[..eq].trim();
                 let rhs = parse_expr(&rest[eq + 1..], line)?;
                 let target = if lhs.contains(',') {
-                    Target::Tuple(lhs.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+                    Target::Tuple(
+                        lhs.split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect(),
+                    )
                 } else if let Some((a, b)) = lhs.split_once('.') {
                     Target::Attr(a.trim().to_string(), b.trim().to_string())
                 } else {
@@ -774,7 +801,10 @@ impl Builder {
             "for" => {
                 // for a[, b] in EXPR [if COND]
                 let Some(k) = find_word(rest, "in") else {
-                    return Err(SyntaxError { msg: "expected 'in' in for".into(), line });
+                    return Err(SyntaxError {
+                        msg: "expected 'in' in for".into(),
+                        line,
+                    });
                 };
                 let vars: Vec<String> = rest[..k]
                     .split(',')

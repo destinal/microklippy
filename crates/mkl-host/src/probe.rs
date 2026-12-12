@@ -67,7 +67,11 @@ impl Printer {
         let samples_result = match self.cfg.get(sec, "samples_result").unwrap_or("average") {
             "median" => SamplesResult::Median,
             "average" => SamplesResult::Average,
-            v => return Err(format!("Choice '{v}' for option 'samples_result' in section '{sec}' is not a valid choice")),
+            v => {
+                return Err(format!(
+                    "Choice '{v}' for option 'samples_result' in section '{sec}' is not a valid choice"
+                ))
+            }
         };
         let samples_tolerance = self.cfg.get_f64(sec, "samples_tolerance", Some(0.100))?;
         let samples_retries = self.cfg.get_i64(sec, "samples_tolerance_retries", Some(0))?;
@@ -93,10 +97,30 @@ impl Printer {
         });
         self.load_manual_probe()?;
         self.register_command("PROBE", cmd_probe, false, Some("Probe Z-height at current XY position"))?;
-        self.register_command("QUERY_PROBE", cmd_query_probe, false, Some("Return the status of the z-probe"))?;
-        self.register_command("PROBE_CALIBRATE", cmd_probe_calibrate, false, Some("Calibrate the probe's z_offset"))?;
-        self.register_command("PROBE_ACCURACY", cmd_probe_accuracy, false, Some("Probe Z-height accuracy at current XY position"))?;
-        self.register_command("Z_OFFSET_APPLY_PROBE", cmd_z_offset_apply_probe, false, Some("Adjust the probe's z_offset"))?;
+        self.register_command(
+            "QUERY_PROBE",
+            cmd_query_probe,
+            false,
+            Some("Return the status of the z-probe"),
+        )?;
+        self.register_command(
+            "PROBE_CALIBRATE",
+            cmd_probe_calibrate,
+            false,
+            Some("Calibrate the probe's z_offset"),
+        )?;
+        self.register_command(
+            "PROBE_ACCURACY",
+            cmd_probe_accuracy,
+            false,
+            Some("Probe Z-height accuracy at current XY position"),
+        )?;
+        self.register_command(
+            "Z_OFFSET_APPLY_PROBE",
+            cmd_z_offset_apply_probe,
+            false,
+            Some("Adjust the probe's z_offset"),
+        )?;
         Ok(())
     }
 
@@ -158,7 +182,11 @@ impl Printer {
                 }
             };
             // the Nebula line reports the height less the probe's z_offset
-            let z = if self.profile.nebula { epos[2] - self.pr().z_offset } else { epos[2] };
+            let z = if self.profile.nebula {
+                epos[2] - self.pr().z_offset
+            } else {
+                epos[2]
+            };
             let head = if z_offset_auto { "Z_OFFSET_AUTO probe at" } else { "probe at" };
             self.respond_info(&format!("{head} {:.3},{:.3} is z={z:.6}", epos[0], epos[1]), true);
             return Ok(epos);
@@ -227,8 +255,15 @@ impl Printer {
     /// probe.run_probe()
     pub fn probe_run(&mut self, g: &GCmd) -> PResult<[f64; 3]> {
         let pr = self.pr();
-        let (d_speed, d_lift, d_count, d_retract, d_tol, d_retries, d_result) =
-            (pr.speed, pr.lift_speed, pr.sample_count, pr.sample_retract_dist, pr.samples_tolerance, pr.samples_retries, pr.samples_result);
+        let (d_speed, d_lift, d_count, d_retract, d_tol, d_retries, d_result) = (
+            pr.speed,
+            pr.lift_speed,
+            pr.sample_count,
+            pr.sample_retract_dist,
+            pr.samples_tolerance,
+            pr.samples_retries,
+            pr.samples_result,
+        );
         let speed = g.get_float_lim(self, "PROBE_SPEED", Some(d_speed), None, None, Some(0.), None)?;
         let lift_speed = g.get_float_lim(self, "LIFT_SPEED", Some(d_lift), None, None, Some(0.), None)?;
         let sample_count = g.get_int_lim(self, "SAMPLES", Some(d_count), Some(1), None)?;
@@ -257,7 +292,10 @@ impl Printer {
                     let mut got = None;
                     if reason.contains("Communication timeout during homing") {
                         for _ in 0..5 {
-                            self.manual_move([Some(probexy[0]), Some(probexy[1]), Some(2. + sample_retract_dist)], lift_speed)?;
+                            self.manual_move(
+                                [Some(probexy[0]), Some(probexy[1]), Some(2. + sample_retract_dist)],
+                                lift_speed,
+                            )?;
                             self.pause(5 * mkl_time::HOST_HZ);
                             match self.probe_once(speed, false) {
                                 Ok(p) => {
@@ -284,7 +322,10 @@ impl Printer {
                 positions.clear();
             }
             if (positions.len() as i64) < sample_count {
-                self.manual_move([Some(probexy[0]), Some(probexy[1]), Some(pos[2] + sample_retract_dist)], lift_speed)?;
+                self.manual_move(
+                    [Some(probexy[0]), Some(probexy[1]), Some(pos[2] + sample_retract_dist)],
+                    lift_speed,
+                )?;
             }
         }
         if must_notify {
@@ -304,7 +345,14 @@ impl Printer {
         Some(Value::dict(vec![
             ("last_query", Value::Bool(p.last_state)),
             ("last_z_result", Value::Float(p.last_z_result)),
-            ("z_offset", Value::Float(if p.z_offset_change_flag { p.z_offset_calibrate } else { p.z_offset })),
+            (
+                "z_offset",
+                Value::Float(if p.z_offset_change_flag {
+                    p.z_offset_calibrate
+                } else {
+                    p.z_offset
+                }),
+            ),
         ]))
     }
 }
@@ -320,7 +368,11 @@ fn cmd_probe(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
 /// QUERY_PROBE
 fn cmd_query_probe(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     let pt = p.get_last_move_time();
-    let res = if p.bltouch.is_some() { p.bltouch_query()? } else { p.prtouch_query_endstop(pt)? };
+    let res = if p.bltouch.is_some() {
+        p.bltouch_query()?
+    } else {
+        p.prtouch_query_endstop(pt)?
+    };
     p.pr_mut().last_state = res;
     p.respond_info(&format!("probe: {}", if res { "TRIGGERED" } else { "open" }), true);
     Ok(())
@@ -564,7 +616,12 @@ impl Printer {
         // Check if done probing
         let (done, finalize, offsets, results) = {
             let x = h(self);
-            (x.results.len() >= x.probe_points.len(), x.finalize_callback, x.probe_offsets, x.results.clone())
+            (
+                x.results.len() >= x.probe_points.len(),
+                x.finalize_callback,
+                x.probe_offsets,
+                x.results.clone(),
+            )
         };
         if done {
             self.get_last_move_time();
@@ -577,7 +634,10 @@ impl Printer {
         // Move to next XY probe point
         let (mut nextpos, use_offsets, offsets, speed) = {
             let x = h(self);
-            let n = *x.probe_points.get(x.results.len()).ok_or_else(|| "list index out of range".to_string())?;
+            let n = *x
+                .probe_points
+                .get(x.results.len())
+                .ok_or_else(|| "list index out of range".to_string())?;
             (n, x.use_offsets, x.probe_offsets, x.speed)
         };
         if use_offsets {

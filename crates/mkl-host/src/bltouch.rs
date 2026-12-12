@@ -92,11 +92,20 @@ impl Printer {
             None => None,
             Some("5V") => Some("5V"),
             Some("OD") => Some("OD"),
-            Some(v) => return Err(format!("Choice '{v}' for option 'set_output_mode' in section '{sec}' is not a valid choice")),
+            Some(v) => {
+                return Err(format!(
+                    "Choice '{v}' for option 'set_output_mode' in section '{sec}' is not a valid choice"
+                ))
+            }
         };
-        let pin_up_not_triggered = self.cfg.get_bool(sec, "pin_up_reports_not_triggered", Some(true))?.unwrap_or(true);
-        let pin_up_touch_triggered =
-            self.cfg.get_bool(sec, "pin_up_touch_mode_reports_triggered", Some(true))?.unwrap_or(true);
+        let pin_up_not_triggered = self
+            .cfg
+            .get_bool(sec, "pin_up_reports_not_triggered", Some(true))?
+            .unwrap_or(true);
+        let pin_up_touch_triggered = self
+            .cfg
+            .get_bool(sec, "pin_up_touch_mode_reports_triggered", Some(true))?
+            .unwrap_or(true);
         let pin_move_time = self.cfg.get_f64(sec, "pin_move_time", Some(0.680))?;
         if pin_move_time <= 0. {
             return Err(format!("Option 'pin_move_time' in section '{sec}' must be above 0.0"));
@@ -116,8 +125,18 @@ impl Printer {
             next_test_time: 0.,
             multi: Multi::Off,
         });
-        self.register_command("BLTOUCH_DEBUG", cmd_bltouch_debug, false, Some("Send a command to the bltouch for debugging"))?;
-        self.register_command("BLTOUCH_STORE", cmd_bltouch_store, false, Some("Store an output mode in the BLTouch EEPROM"))?;
+        self.register_command(
+            "BLTOUCH_DEBUG",
+            cmd_bltouch_debug,
+            false,
+            Some("Send a command to the bltouch for debugging"),
+        )?;
+        self.register_command(
+            "BLTOUCH_STORE",
+            cmd_bltouch_store,
+            false,
+            Some("Store an output mode in the BLTouch EEPROM"),
+        )?;
         self.load_probe(sec)
     }
 
@@ -150,7 +169,11 @@ impl Printer {
         if let Some(mode) = self.blt().output_mode {
             crate::klog!("BLTouch set output mode: {mode}");
             self.bltouch_sync_mcu_print_time();
-            let cmd = if mode == "5V" { "set_5V_output_mode" } else { "set_OD_output_mode" };
+            let cmd = if mode == "5V" {
+                "set_5V_output_mode"
+            } else {
+                "set_OD_output_mode"
+            };
             self.bltouch_send_cmd(cmd, MIN_CMD_TIME);
         }
         let r = self.bltouch_raise_probe().and_then(|_| self.bltouch_verify_raise_probe());
@@ -346,7 +369,11 @@ impl Printer {
         crate::klog!("BLTouch store output mode: {mode}");
         self.bltouch_sync_print_time();
         self.bltouch_send_cmd("pin_down", MIN_CMD_TIME);
-        let m = if mode == "5V" { "set_5V_output_mode" } else { "set_OD_output_mode" };
+        let m = if mode == "5V" {
+            "set_5V_output_mode"
+        } else {
+            "set_OD_output_mode"
+        };
         self.bltouch_send_cmd(m, MIN_CMD_TIME);
         self.bltouch_send_cmd("output_mode_store", MIN_CMD_TIME);
         self.bltouch_send_cmd(m, MIN_CMD_TIME);
@@ -359,7 +386,10 @@ fn cmd_bltouch_debug(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let cmd = g.get(p, "COMMAND", Some("")).unwrap_or_default();
     if command(&cmd).is_none() {
         let names = COMMAND_NAMES.join(", ");
-        p.respond_info(&format!(r#"{{"code":"key218", "msg": "BLTouch commands: {names}.", "values": ["{names}"]}}"#), true);
+        p.respond_info(
+            &format!(r#"{{"code":"key218", "msg": "BLTouch commands: {names}.", "values": ["{names}"]}}"#),
+            true,
+        );
         return Ok(());
     }
     p.respond_info(&format!("Sending BLTOUCH_DEBUG COMMAND={cmd}"), true);

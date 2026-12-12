@@ -16,8 +16,8 @@ use crate::klippy::{Klippy, State};
 use crate::klog;
 use crate::macros::Macros;
 use crate::motion::MotionIn;
-use crate::objects::{AdcOwner, Objects};
 use crate::msgs::*;
+use crate::objects::{AdcOwner, Objects};
 use crate::wirelog::WireLog;
 use mkl_config::pins::{parse_pin, Aliases};
 use mkl_config::thermistor::{builtin, Thermistor};
@@ -836,7 +836,9 @@ impl Printer {
             }
             trace.push(format!("try sent_at={:.6}", sent_at as f64 / 1e9));
             let acked = self.wait_for(wait, |_, m| match m {
-                FromMotion::Ack { notify: n, receive_time, .. } if *n == notify => {
+                FromMotion::Ack {
+                    notify: n, receive_time, ..
+                } if *n == notify => {
                     trace.push(format!("ack +{:.3}ms", (*receive_time as f64 - sent_at as f64) / 1e6));
                     Some(())
                 }
@@ -851,9 +853,12 @@ impl Printer {
                     }
                     None
                 }
-                FromMotion::Msg { board: b, msg, sent_time, receive_time }
-                    if *b == board && msg.name() == resp && *receive_time + ms(100) >= first_sent =>
-                {
+                FromMotion::Msg {
+                    board: b,
+                    msg,
+                    sent_time,
+                    receive_time,
+                } if *b == board && msg.name() == resp && *receive_time + ms(100) >= first_sent => {
                     trace.push(unmatched(msg, *receive_time, *sent_time));
                     None
                 }
@@ -871,9 +876,12 @@ impl Printer {
                         sent_time,
                         receive_time,
                     } if matches(*b, msg, *sent_time) => Some((msg.clone(), *receive_time)),
-                    FromMotion::Msg { board: b, msg, sent_time, receive_time }
-                        if *b == board && msg.name() == resp && *receive_time + ms(100) >= first_sent =>
-                    {
+                    FromMotion::Msg {
+                        board: b,
+                        msg,
+                        sent_time,
+                        receive_time,
+                    } if *b == board && msg.name() == resp && *receive_time + ms(100) >= first_sent => {
                         trace.push(unmatched(msg, *receive_time, *sent_time));
                         None
                     }
@@ -889,9 +897,12 @@ impl Printer {
                         sent_time,
                         receive_time,
                     } if matches(*b, msg, *sent_time) => Some((msg.clone(), *receive_time)),
-                    FromMotion::Msg { board: b, msg, sent_time, receive_time }
-                        if *b == board && msg.name() == resp && *receive_time + ms(100) >= first_sent =>
-                    {
+                    FromMotion::Msg {
+                        board: b,
+                        msg,
+                        sent_time,
+                        receive_time,
+                    } if *b == board && msg.name() == resp && *receive_time + ms(100) >= first_sent => {
                         trace.push(unmatched(msg, *receive_time, *sent_time));
                         None
                     }
@@ -903,7 +914,11 @@ impl Printer {
                 return Ok(m);
             }
             if retries == 0 {
-                crate::klog!("query '{resp}' failed: {}; inbox {} messages", trace.join(", "), self.inbox.len());
+                crate::klog!(
+                    "query '{resp}' failed: {}; inbox {} messages",
+                    trace.join(", "),
+                    self.inbox.len()
+                );
                 return Err(format!("Unable to obtain '{resp}' response"));
             }
             retries -= 1;
@@ -957,7 +972,11 @@ impl Printer {
     pub fn clock32_to_clock64(&self, mcu: usize, clock32: u32) -> u64 {
         // near the clock the board has now
         let b = self.mcus[mcu].board;
-        let est = if b < MAX_BOARDS { self.shared.lock().unwrap().ests[b] } else { None };
+        let est = if b < MAX_BOARDS {
+            self.shared.lock().unwrap().ests[b]
+        } else {
+            None
+        };
         let last = match est {
             Some(e) => e.clock_at(now()).max(0) as u64,
             None => self.print_time_to_clock(mcu, self.est_print_time(now())),
@@ -989,7 +1008,11 @@ impl Printer {
             }
             // the Linux host MCU's pseudo-terminal has no speed
             let host_mcu = serial.starts_with("/tmp/klipper_host_") || serial.starts_with("/dev/rpmsg_");
-            let baud = if host_mcu { 0 } else { self.cfg.get_i64(sec, "baud", Some(250000))? as u32 };
+            let baud = if host_mcu {
+                0
+            } else {
+                self.cfg.get_i64(sec, "baud", Some(250000))? as u32
+            };
             let max_stepper_error = self.cfg.get_f64(sec, "max_stepper_error", Some(0.000025))?;
             let restart_method = if host_mcu {
                 "command".to_string()
@@ -1109,9 +1132,19 @@ impl Printer {
             ("tmc2208", true) => self.load_tmc2208(name)?,
             ("force_move", false) => {
                 let on = self.cfg.get_bool(name, "enable_force_move", Some(false))?.unwrap_or(false);
-                self.register_command("FORCE_MOVE", crate::homing::cmd_force_move, false, Some("Manually move a stepper; invalidates kinematics"))?;
+                self.register_command(
+                    "FORCE_MOVE",
+                    crate::homing::cmd_force_move,
+                    false,
+                    Some("Manually move a stepper; invalidates kinematics"),
+                )?;
                 if on {
-                    self.register_command("SET_KINEMATIC_POSITION", crate::homing::cmd_set_kinematic_position, false, Some("Force a low-level kinematic position"))?;
+                    self.register_command(
+                        "SET_KINEMATIC_POSITION",
+                        crate::homing::cmd_set_kinematic_position,
+                        false,
+                        Some("Force a low-level kinematic position"),
+                    )?;
                 }
                 self.force_move_enabled = on;
             }
@@ -1142,7 +1175,9 @@ impl Printer {
             ("custom_macro", false) if self.profile.creality => self.load_custom_macro(name)?,
             ("fan_feedback", false) if self.profile.creality => self.load_fan_feedback(name)?,
             ("bl24c16f", _) if self.profile.creality => self.load_bl24c16f(name)?,
-            ("respond" | "save_variables" | "force_move" | "firmware_retraction" | "skew_correction", _) if !self.allow_unported => {
+            ("respond" | "save_variables" | "force_move" | "firmware_retraction" | "skew_correction", _)
+                if !self.allow_unported =>
+            {
                 return Err(self.unported(name));
             }
             _ => {
@@ -1164,29 +1199,44 @@ impl Printer {
 
     fn load_display_status(&mut self) -> PResult<()> {
         self.obj.display_status = Some(crate::objects::DisplayStatus::default());
-        self.register_command("M117", |p, g| {
-            let msg = g.raw_params();
-            if let Some(d) = p.obj.display_status.as_mut() {
-                d.message = if msg.is_empty() { None } else { Some(msg) };
-            }
-            Ok(())
-        }, false, None)?;
-        self.register_command("SET_DISPLAY_TEXT", |p, g| {
-            let msg = g.get_raw("MSG").map(|s| s.to_string());
-            if let Some(d) = p.obj.display_status.as_mut() {
-                d.message = msg;
-            }
-            Ok(())
-        }, false, Some("Set or clear the display message"))?;
-        self.register_command("M73", |p, g| {
-            if let Some(v) = g.get_opt_float(p, "P")? {
+        self.register_command(
+            "M117",
+            |p, g| {
+                let msg = g.raw_params();
                 if let Some(d) = p.obj.display_status.as_mut() {
-                    d.progress = Some((v / 100.).clamp(0., 1.));
-                    d.expire_progress = now() + 5 * HOST_HZ;
+                    d.message = if msg.is_empty() { None } else { Some(msg) };
                 }
-            }
-            Ok(())
-        }, false, None)?;
+                Ok(())
+            },
+            false,
+            None,
+        )?;
+        self.register_command(
+            "SET_DISPLAY_TEXT",
+            |p, g| {
+                let msg = g.get_raw("MSG").map(|s| s.to_string());
+                if let Some(d) = p.obj.display_status.as_mut() {
+                    d.message = msg;
+                }
+                Ok(())
+            },
+            false,
+            Some("Set or clear the display message"),
+        )?;
+        self.register_command(
+            "M73",
+            |p, g| {
+                if let Some(v) = g.get_opt_float(p, "P")? {
+                    if let Some(d) = p.obj.display_status.as_mut() {
+                        d.progress = Some((v / 100.).clamp(0., 1.));
+                        d.expire_progress = now() + 5 * HOST_HZ;
+                    }
+                }
+                Ok(())
+            },
+            false,
+            None,
+        )?;
         Ok(())
     }
 
@@ -1428,8 +1478,17 @@ impl Printer {
         if let Some(gr) = self.cfg.get(sec, "gear_ratio").map(|s| s.to_string()) {
             let mut ratio = 1.;
             for part in gr.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) {
-                let (a, b) = part.split_once(':').ok_or_else(|| format!("Unable to parse gear_ratio in section '{sec}'"))?;
-                let (a, b): (f64, f64) = (a.trim().parse().map_err(|_| format!("Unable to parse gear_ratio in section '{sec}'"))?, b.trim().parse().map_err(|_| format!("Unable to parse gear_ratio in section '{sec}'"))?);
+                let (a, b) = part
+                    .split_once(':')
+                    .ok_or_else(|| format!("Unable to parse gear_ratio in section '{sec}'"))?;
+                let (a, b): (f64, f64) = (
+                    a.trim()
+                        .parse()
+                        .map_err(|_| format!("Unable to parse gear_ratio in section '{sec}'"))?,
+                    b.trim()
+                        .parse()
+                        .map_err(|_| format!("Unable to parse gear_ratio in section '{sec}'"))?,
+                );
                 ratio *= a / b;
             }
             rotation_distance /= ratio;
@@ -1689,7 +1748,9 @@ impl Printer {
                 Cb::DigitalOut(i) if self.douts[i].is_static => {
                     let pin = self.mcus[mcu].pin(&self.douts[i].pin)?;
                     let v = self.douts[i].start_value as i32;
-                    self.mcus[mcu].config_cmds.push(format!("set_digital_out pin={pin} value={v}"));
+                    self.mcus[mcu]
+                        .config_cmds
+                        .push(format!("set_digital_out pin={pin} value={v}"));
                 }
                 Cb::DigitalOut(i) => {
                     let d = &self.douts[i];
@@ -1727,7 +1788,8 @@ impl Printer {
                         "config_digital_out oid={oid} pin={pin} value={} default_value={} max_duration=0",
                         sv as i32, shv as i32
                     ));
-                    m.restart_cmds.push(format!("update_digital_out oid={oid} value={}", sv as i32));
+                    m.restart_cmds
+                        .push(format!("update_digital_out oid={oid} value={}", sv as i32));
                     let p = &mut self.pwms[i];
                     p.oid = Some(oid);
                     p.queue = q;
@@ -1748,7 +1810,8 @@ impl Printer {
                     let rest_ticks = self.mcus[mcu].seconds_to_clock(0.002);
                     let m = &mut self.mcus[mcu];
                     m.config_cmds.push(format!("config_buttons oid={oid} button_count=1"));
-                    m.init_cmds.push(format!("buttons_add oid={oid} pos=0 pin={pin} pull_up={pullup}"));
+                    m.init_cmds
+                        .push(format!("buttons_add oid={oid} pos=0 pin={pin} pull_up={pullup}"));
                     m.init_cmds.push(format!(
                         "buttons_query oid={oid} clock={clock} rest_ticks={rest_ticks} retransmit_count=50 invert={}",
                         invert as i32
@@ -1865,7 +1928,12 @@ impl Printer {
         let name = self.mcus[mcu].name.clone();
         if self.mcus[mcu].is_shutdown {
             let why = self.shutdown.clone().unwrap_or_default();
-            return Err(self.cx("key300", &format!("MCU '{name}' error during config: {why}"), &[&name, &why], None));
+            return Err(self.cx(
+                "key300",
+                &format!("MCU '{name}' error during config: {why}"),
+                &[&name, &why],
+                None,
+            ));
         }
         if params.int("is_shutdown") != 0 {
             return Err(self.cx(
@@ -1972,7 +2040,9 @@ impl Printer {
 
     /// _handle_shutdown(): the board's reason, with Creality's keys in that profile.
     pub fn handle_mcu_shutdown(&mut self, board: BoardId, msg: &Msg) {
-        let Some(mi) = self.mcus.iter().position(|x| x.board == board) else { return };
+        let Some(mi) = self.mcus.iter().position(|x| x.board == board) else {
+            return;
+        };
         if self.mcus[mi].is_shutdown || self.kx.exit.is_some() {
             return;
         }
@@ -2024,9 +2094,16 @@ impl Printer {
                         key = "key516";
                     }
                 }
-                for (sname, lo, hi) in [("temperature_sensor chamber_temp", "key511", "key517"), ("temperature_sensor mcu_temp", "key512", "key518")] {
+                for (sname, lo, hi) in [
+                    ("temperature_sensor chamber_temp", "key511", "key517"),
+                    ("temperature_sensor mcu_temp", "key512", "key518"),
+                ] {
                     if let Some(s) = self.obj.sensors.iter().find(|s| s.name == sname) {
-                        let label = if sname.ends_with("chamber_temp") { "chamber_temp" } else { "mcu_temp" };
+                        let label = if sname.ends_with("chamber_temp") {
+                            "chamber_temp"
+                        } else {
+                            "mcu_temp"
+                        };
                         if s.last_temp < 0. {
                             m.push_str(&format!(" {label}:{}", fmt(s.last_temp)));
                             key = lo;
@@ -2059,7 +2136,11 @@ impl Printer {
             return;
         }
         if self.profile.creality && e.starts_with("Lost communication with MCU '") {
-            let name = e.trim_start_matches("Lost communication with MCU '").split('\'').next().unwrap_or("");
+            let name = e
+                .trim_start_matches("Lost communication with MCU '")
+                .split('\'')
+                .next()
+                .unwrap_or("");
             let key = match name {
                 "nozzle_mcu" => "key561",
                 "leveling_mcu" => "key562",
@@ -2112,7 +2193,14 @@ impl Printer {
             let more = f
                 .more_pwms
                 .iter()
-                .map(|&q| (self.mcus[self.pwms[q].mcu].board, self.pwms[q].oid.unwrap_or(0), self.pwms[q].queue, self.pwms[q].last_clock))
+                .map(|&q| {
+                    (
+                        self.mcus[self.pwms[q].mcu].board,
+                        self.pwms[q].oid.unwrap_or(0),
+                        self.pwms[q].queue,
+                        self.pwms[q].last_clock,
+                    )
+                })
                 .collect();
             let setup = FanSetup {
                 board: m.board,

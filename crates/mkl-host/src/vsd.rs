@@ -28,7 +28,15 @@ use serde_json::json;
 use std::io::{Read, Seek, SeekFrom};
 
 const VALID_GCODE_EXTS: [&str; 3] = ["gcode", "g", "gco"];
-const LAYER_KEYS: [&str; 7] = ["; layer #", ";LAYER:", "; layer:", "; LAYER:", ";AFTER_LAYER_CHANGE", ";LAYER_CHANGE", "; CHANGE_LAYER"];
+const LAYER_KEYS: [&str; 7] = [
+    "; layer #",
+    ";LAYER:",
+    "; layer:",
+    "; LAYER:",
+    ";AFTER_LAYER_CHANGE",
+    ";LAYER_CHANGE",
+    "; CHANGE_LAYER",
+];
 /// The Nebula line's virtual_sdcard (firmware 1.1.0.12): fewer keys, and every key line counts a layer
 /// (the K1 line's counts only lines with the first key seen in the file).
 const LAYER_KEYS_NEBULA: [&str; 5] = [";LAYER:", "; layer:", "; LAYER:", ";AFTER_LAYER_CHANGE", ";LAYER_CHANGE"];
@@ -78,16 +86,31 @@ struct PrintRefer {
 }
 
 fn print_refer() -> PrintRefer {
-    let d = PrintRefer { delay_switch: true, location: 0, frame: 15., interval: 1, power_loss_switch: false };
-    let Some(j) = read_json(&path_of("user_print_refer.json")) else { return d };
+    let d = PrintRefer {
+        delay_switch: true,
+        location: 0,
+        frame: 15.,
+        interval: 1,
+        power_loss_switch: false,
+    };
+    let Some(j) = read_json(&path_of("user_print_refer.json")) else {
+        return d;
+    };
     let di = j.get("delay_image");
-    let num = |v: Option<&serde_json::Value>, def: f64| v.and_then(|x| x.as_f64().or_else(|| x.as_bool().map(|b| b as i64 as f64))).unwrap_or(def);
+    let num = |v: Option<&serde_json::Value>, def: f64| {
+        v.and_then(|x| x.as_f64().or_else(|| x.as_bool().map(|b| b as i64 as f64)))
+            .unwrap_or(def)
+    };
     PrintRefer {
         delay_switch: num(di.and_then(|d| d.get("switch")), 1.) != 0.,
         location: num(di.and_then(|d| d.get("location")), 0.) as i64,
         frame: num(di.and_then(|d| d.get("frame")), 15.),
         interval: num(di.and_then(|d| d.get("interval")), 1.) as i64,
-        power_loss_switch: j.get("power_loss").and_then(|p| p.get("switch")).map(|s| crate::creality::is_truthy(s)).unwrap_or(false),
+        power_loss_switch: j
+            .get("power_loss")
+            .and_then(|p| p.get("switch"))
+            .map(|s| crate::creality::is_truthy(s))
+            .unwrap_or(false),
     }
 }
 
@@ -150,7 +173,11 @@ impl Printer {
     pub fn load_virtual_sdcard(&mut self, sec: &str) -> PResult<()> {
         let path = self.cfg.get_str(sec, "path")?;
         let home = std::env::var("HOME").unwrap_or_default();
-        let expanded = if let Some(rest) = path.strip_prefix("~/") { format!("{home}/{rest}") } else { path.clone() };
+        let expanded = if let Some(rest) = path.strip_prefix("~/") {
+            format!("{home}/{rest}")
+        } else {
+            path.clone()
+        };
         let dirname = normpath(&expanded);
         let on_error = self.cfg.get(sec, "on_error_gcode").unwrap_or("").to_string();
         let on_error_gcode = if on_error.trim().is_empty() {
@@ -188,7 +215,12 @@ impl Printer {
         for c in ["M28", "M29", "M30"] {
             self.register_command(c, |_, _| Err("SD write not supported".into()), false, None)?;
         }
-        self.register_command("SDCARD_RESET_FILE", cmd_sdcard_reset_file, false, Some("Clears a loaded SD File. Stops the print if necessary"))?;
+        self.register_command(
+            "SDCARD_RESET_FILE",
+            cmd_sdcard_reset_file,
+            false,
+            Some("Clears a loaded SD File. Stops the print if necessary"),
+        )?;
         self.register_command(
             "SDCARD_PRINT_FILE",
             cmd_sdcard_print_file,
@@ -243,7 +275,11 @@ impl Printer {
             ps.filament_used = j.get("filament_used").and_then(|v| v.as_f64()).unwrap_or(0.);
         }
         if ps.print_start_time.is_none() {
-            let last = info.as_ref().and_then(|j| j.get("last_print_duration")).and_then(|v| v.as_f64()).filter(|v| *v != 0.);
+            let last = info
+                .as_ref()
+                .and_then(|j| j.get("last_print_duration"))
+                .and_then(|v| v.as_f64())
+                .filter(|v| *v != 0.);
             ps.print_start_time = Some(match last {
                 Some(d) => curtime as f64 / HOST_HZ as f64 - d.trunc(),
                 None => secs(curtime),
@@ -321,11 +357,24 @@ impl Printer {
             ("filament_used", Value::Float(ps.filament_used)),
             ("state", Value::from(ps.state.as_str())),
             ("message", Value::from(ps.message.as_str())),
-            ("info", Value::dict(vec![("total_layer", opt(ps.info_total_layer)), ("current_layer", opt(ps.info_current_layer))])),
+            (
+                "info",
+                Value::dict(vec![
+                    ("total_layer", opt(ps.info_total_layer)),
+                    ("current_layer", opt(ps.info_current_layer)),
+                ]),
+            ),
         ];
         if creality {
             items.push(("power_loss", Value::Int(ps.power_loss)));
-            items.push(("z_pos", if ps.z_pos.is_undefined() { Value::Int(0) } else { ps.z_pos.clone() }));
+            items.push((
+                "z_pos",
+                if ps.z_pos.is_undefined() {
+                    Value::Int(0)
+                } else {
+                    ps.z_pos.clone()
+                },
+            ));
         }
         Some(Value::dict(items))
     }
@@ -352,9 +401,20 @@ impl Printer {
 
     pub fn vsd_status(&self) -> Option<Value> {
         let v = self.vsd.as_ref()?;
-        let progress = if v.file_size != 0 { v.file_position as f64 / v.file_size as f64 } else { 0. };
+        let progress = if v.file_size != 0 {
+            v.file_position as f64 / v.file_size as f64
+        } else {
+            0.
+        };
         let mut items = vec![
-            ("file_path", if v.file.is_some() { Value::from(v.file_name.as_str()) } else { Value::None }),
+            (
+                "file_path",
+                if v.file.is_some() {
+                    Value::from(v.file_name.as_str())
+                } else {
+                    Value::None
+                },
+            ),
             ("progress", Value::Float(progress)),
             ("is_active", Value::Bool(v.work_active)),
             ("file_position", Value::Int(v.file_position as i64)),
@@ -514,7 +574,10 @@ impl Printer {
             klog!("virtual_sdcard get_file_list: {e}");
             "Unable to get file list".to_string()
         })?;
-        let mut names: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         names.sort_by_key(|n| n.to_lowercase());
         Ok(names
             .into_iter()
@@ -535,7 +598,11 @@ impl Printer {
                 filename.to_string()
             } else {
                 // files_by_lower: the last of equal lower-case names wins, as a dict does
-                files.iter().rev().find(|(n, _)| n.to_lowercase() == filename.to_lowercase()).map(|(n, _)| n.clone())?
+                files
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| n.to_lowercase() == filename.to_lowercase())
+                    .map(|(n, _)| n.clone())?
             };
             let full = format!("{dname}/{fname}");
             let mut f = std::fs::File::open(&full).ok()?;
@@ -545,7 +612,10 @@ impl Printer {
         })();
         let Some((f, full, size)) = opened else {
             klog!("virtual_sdcard file open: {filename}");
-            return Err(self.cx_raw(r#"{"code":"key121", "msg": "Unable to open file", "values": []}"#.into(), "Unable to open file".into()));
+            return Err(self.cx_raw(
+                r#"{"code":"key121", "msg": "Unable to open file", "values": []}"#.into(),
+                "Unable to open file".into(),
+            ));
         };
         self.gcode_respond_raw(&format!("File opened:{filename} Size:{size}"));
         self.gcode_respond_raw("File selected");
@@ -628,7 +698,11 @@ impl Printer {
     pub fn update_print_history_info(&mut self, only_status: bool, state: &str, error_msg: Option<serde_json::Value>) {
         let (fu, pd, td) = {
             let ps = self.obj.print_stats.as_ref();
-            (ps.map(|p| p.filament_used).unwrap_or(0.), ps.map(|p| p.print_duration).unwrap_or(0.), ps.map(|p| p.total_duration).unwrap_or(0.))
+            (
+                ps.map(|p| p.filament_used).unwrap_or(0.),
+                ps.map(|p| p.print_duration).unwrap_or(0.),
+                ps.map(|p| p.total_duration).unwrap_or(0.),
+            )
         };
         let camera = exists("/tmp/camera_main");
         let v = self.vsd.as_mut().unwrap();
@@ -636,7 +710,14 @@ impl Printer {
             return;
         }
         let pid = v.print_id.clone();
-        let Some(jobs) = v.cur_print_data.as_mut().and_then(|d| d.get_mut("jobs")).and_then(|j| j.as_array_mut()) else { return };
+        let Some(jobs) = v
+            .cur_print_data
+            .as_mut()
+            .and_then(|d| d.get_mut("jobs"))
+            .and_then(|j| j.as_array_mut())
+        else {
+            return;
+        };
         let mut report = false;
         for obj in jobs.iter_mut() {
             let st = obj.get("start_time").and_then(|s| s.as_f64()).map(py_float);
@@ -679,7 +760,13 @@ impl Printer {
     // ---- the power-loss state
 
     /// gcode_move.recordPrintFileName()
-    pub fn record_print_file_name(&mut self, fan_state: Option<&[(String, String)]>, filament_used: f64, last_print_duration: f64, pressure_advance: &str) {
+    pub fn record_print_file_name(
+        &mut self,
+        fan_state: Option<&[(String, String)]>,
+        filament_used: f64,
+        last_print_duration: f64,
+        pressure_advance: &str,
+    ) {
         let path = path_of("print_file_name.json");
         let file_name = self.vsd.as_ref().map(|v| v.file_name.clone()).unwrap_or_default();
         let mut fan = serde_json::Map::new();
@@ -707,9 +794,21 @@ impl Printer {
                 }
             }
         }
-        let fu = if filament_used != 0. && json!(filament_used) != old_fu { json!(filament_used) } else { old_fu };
-        let lpd = if last_print_duration != 0. && json!(last_print_duration) != old_lpd { json!(last_print_duration) } else { old_lpd };
-        let pa = if !pressure_advance.is_empty() && json!(pressure_advance) != old_pa { json!(pressure_advance) } else { old_pa };
+        let fu = if filament_used != 0. && json!(filament_used) != old_fu {
+            json!(filament_used)
+        } else {
+            old_fu
+        };
+        let lpd = if last_print_duration != 0. && json!(last_print_duration) != old_lpd {
+            json!(last_print_duration)
+        } else {
+            old_lpd
+        };
+        let pa = if !pressure_advance.is_empty() && json!(pressure_advance) != old_pa {
+            json!(pressure_advance)
+        } else {
+            old_pa
+        };
         let mut data = serde_json::Map::new();
         data.insert("file_path".into(), json!(file_name));
         data.insert("absolute_coord".into(), json!(self.gm.absolute_coord));
@@ -758,7 +857,11 @@ impl Printer {
             return;
         }
         if self.vsd.as_ref().is_some_and(|v| v.file.is_some()) {
-            let line = format!("SET_PRESSURE_ADVANCE ADVANCE={} SMOOTH_TIME={}", py_float(pa), py_float(smooth));
+            let line = format!(
+                "SET_PRESSURE_ADVANCE ADVANCE={} SMOOTH_TIME={}",
+                py_float(pa),
+                py_float(smooth)
+            );
             self.record_print_file_name(None, 0., 0., &line);
         }
     }
@@ -768,7 +871,10 @@ impl Printer {
         if !exists(&p) {
             return 0;
         }
-        match read_json(&p).and_then(|j| j.get("layer").and_then(|l| l.as_i64().or_else(|| l.as_f64().map(|f| f as i64)))) {
+        match read_json(&p).and_then(|j| {
+            j.get("layer")
+                .and_then(|l| l.as_i64().or_else(|| l.as_f64().map(|f| f as i64)))
+        }) {
             Some(l) => l,
             None => {
                 let _ = std::fs::remove_file(&p);
@@ -781,11 +887,19 @@ impl Printer {
         let mut bed = 0.;
         let mut ext = 202.;
         if let Some(j) = read_json(&path_of("temperature_info.json")) {
-            let num = |k: &str, d: f64| j.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(d);
+            let num = |k: &str, d: f64| {
+                j.get(k)
+                    .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                    .unwrap_or(d)
+            };
             bed = num("bed", 0.);
             ext = num("extruder", 201.);
         }
-        klog!("power_loss get_print_temperature: bed:{}, extruder:{}", py_float(bed), py_float(ext));
+        klog!(
+            "power_loss get_print_temperature: bed:{}, extruder:{}",
+            py_float(bed),
+            py_float(ext)
+        );
         (bed, ext)
     }
 
@@ -832,7 +946,11 @@ impl Printer {
         let tail_read = |cur: &mut i64| -> Vec<u8> {
             let mut buf: Vec<u8> = Vec::new();
             loop {
-                let b = if (*cur as usize) < data.len() { vec![data[*cur as usize]] } else { vec![] };
+                let b = if (*cur as usize) < data.len() {
+                    vec![data[*cur as usize]]
+                } else {
+                    vec![]
+                };
                 let mut nb = b.clone();
                 nb.extend_from_slice(&buf);
                 buf = nb;
@@ -866,7 +984,11 @@ impl Printer {
             if r[3] == 0. && line.contains('E') {
                 for o in parts.iter().filter(|o| o.starts_with('E')) {
                     let v = o[1..].split('\r').next().unwrap_or("").split('\n').next().unwrap_or("");
-                    let v = if v.starts_with('.') { format!("0{}", v.trim_matches(' ')) } else { v.trim_matches(' ').to_string() };
+                    let v = if v.starts_with('.') {
+                        format!("0{}", v.trim_matches(' '))
+                    } else {
+                        v.trim_matches(' ').to_string()
+                    };
                     match parse(&v) {
                         Some(x) => r[3] = x,
                         None => bad = true,
@@ -875,7 +997,13 @@ impl Printer {
             }
             if !bad && r[0] == 0. && r[1] == 0. {
                 for o in parts.iter() {
-                    let i = if o.starts_with('X') { 0 } else if o.starts_with('Y') { 1 } else { continue };
+                    let i = if o.starts_with('X') {
+                        0
+                    } else if o.starts_with('Y') {
+                        1
+                    } else {
+                        continue;
+                    };
                     klog!("power_loss getXYZE {}:{o}", if i == 0 { "X" } else { "Y" });
                     match parse(&o.split('\r').next().unwrap_or("")[1..]) {
                         Some(x) => r[i] = x,
@@ -911,12 +1039,17 @@ impl Printer {
         let absolute_extrude = g("absolute_extrude").map(|v| crate::creality::is_truthy(&v)).unwrap_or(true);
         let absolute_coord = g("absolute_coord").map(|v| crate::creality::is_truthy(&v)).unwrap_or(true);
         let fan_state: Vec<String> = g("fan_state")
-            .and_then(|f| f.as_object().map(|o| o.values().filter_map(|v| v.as_str().map(String::from)).collect()))
+            .and_then(|f| {
+                f.as_object()
+                    .map(|o| o.values().filter_map(|v| v.as_str().map(String::from)).collect())
+            })
             .unwrap_or_default();
         let z_safe_pause = g("variable_z_safe_pause").and_then(|v| v.as_f64()).unwrap_or(0.);
         let m204 = g("M204").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
         let sgo = g("SET_GCODE_OFFSET").and_then(|v| v.as_f64()).unwrap_or(-5.);
-        let pa = g("pressure_advance").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+        let pa = g("pressure_advance")
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
         let state_last = [xyze[0], xyze[1], xyze[2], xyze[3] + base_e];
         klog!(
             "power_loss cmd_CX_RESTORE_GCODE_STATE file_position:{file_position} last_position:{} base_position_e:{}",
@@ -937,12 +1070,18 @@ impl Printer {
         }
         self.run_script("G28 X Y")?;
         self.run_script("BED_MESH_PROFILE LOAD=\"default\"")?;
-        let safe_z = self.cfg.get_f64("gcode_macro PRINTER_PARAM", "variable_z_safe_g28", Some(0.)).unwrap_or(0.);
+        let safe_z = self
+            .cfg
+            .get_f64("gcode_macro PRINTER_PARAM", "variable_z_safe_g28", Some(0.))
+            .unwrap_or(0.);
         let x = self.gm.last_position[0];
         let y = self.gm.last_position[1];
         let z = state_last[2] + safe_z + z_safe_pause;
         let e = self.gm.last_position[3];
-        klog!("power_loss cmd_CX_RESTORE_GCODE_STATE toolhead.set_position z:{}", py_float(z));
+        klog!(
+            "power_loss cmd_CX_RESTORE_GCODE_STATE toolhead.set_position z:{}",
+            py_float(z)
+        );
         self.set_position([x, y, mm64_to_pos(z), e], &[2]);
         self.reset_last_position();
         let speed = self.gm.speed;
@@ -961,7 +1100,10 @@ impl Printer {
         self.gm.absolute_extrude = absolute_extrude;
         if let Some(eo) = read_json(&path_of("exclude_object_info.json")) {
             let lines = |k: &str| -> Vec<String> {
-                eo.get(k).and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|l| l.as_str().map(String::from)).collect()).unwrap_or_default()
+                eo.get(k)
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|l| l.as_str().map(String::from)).collect())
+                    .unwrap_or_default()
             };
             let mut all = lines("EXCLUDE_OBJECT_DEFINE");
             all.extend(lines("EXCLUDE_OBJECT"));
@@ -1091,7 +1233,10 @@ impl Printer {
         let be = self.eeprom_read(pos * 8 + 4, 4)?;
         let file_position = u32::from_le_bytes([fp[0], fp[1], fp[2], fp[3]]) as i64;
         let base_e = f32::from_le_bytes([be[0], be[1], be[2], be[3]]) as f64;
-        klog!("power_loss print_info:{{'file_position': {file_position}, 'base_position_e': {}}}", py_float(base_e));
+        klog!(
+            "power_loss print_info:{{'file_position': {file_position}, 'base_position_e': {}}}",
+            py_float(base_e)
+        );
         self.vsd.as_mut().unwrap().file_position = file_position as u64;
         let layer = self.get_layer();
         self.vsd.as_mut().unwrap().layer = layer;
@@ -1343,7 +1488,9 @@ impl Printer {
             }
         } else if line.starts_with("M106") {
             let l = line.trim_matches(['\r', '\n']).to_string();
-            let key = ["M106 S", "M106 P0", "M106 P1", "M106 P2"].into_iter().find(|k| l.starts_with(k));
+            let key = ["M106 S", "M106 P0", "M106 P1", "M106 P2"]
+                .into_iter()
+                .find(|k| l.starts_with(k));
             if let Some(k) = key {
                 let fs = &mut self.vsd.as_mut().unwrap().fan_state;
                 match fs.iter_mut().find(|(x, _)| x == k) {
@@ -1368,7 +1515,10 @@ impl Printer {
             if nebula || line.starts_with(v.layer_key.as_str()) {
                 v.layer += 1;
                 let l = v.layer;
-                if let Err(e) = std::fs::write(path_of("gcode_layer.json"), crate::klippy::py_json_dumps(&json!({ "layer": l }))) {
+                if let Err(e) = std::fs::write(
+                    path_of("gcode_layer.json"),
+                    crate::klippy::py_json_dumps(&json!({ "layer": l })),
+                ) {
                     klog!("record_layer: {e}");
                 }
             }
@@ -1458,7 +1608,13 @@ impl Printer {
     fn timelapse_frame(&mut self) -> PResult<()> {
         let (count, interval, location, count_g1, last_e) = {
             let v = self.vsd.as_ref().unwrap();
-            (v.run.cam_layer_count, v.run.interval.max(1), v.run.location, v.count_g1, v.run.last_e)
+            (
+                v.run.cam_layer_count,
+                v.run.interval.max(1),
+                v.run.location,
+                v.count_g1,
+                v.run.last_e,
+            )
         };
         if count % interval != 0 {
             return Ok(());
@@ -1520,7 +1676,13 @@ fn capture() {
 }
 
 fn xyze_str(r: &[f64; 4]) -> String {
-    format!("{{'X': {}, 'Y': {}, 'Z': {}, 'E': {}}}", py_float(r[0]), py_float(r[1]), py_float(r[2]), py_float(r[3]))
+    format!(
+        "{{'X': {}, 'Y': {}, 'Z': {}, 'E': {}}}",
+        py_float(r[0]),
+        py_float(r[1]),
+        py_float(r[2]),
+        py_float(r[3])
+    )
 }
 
 /// A JSON number as Python prints it in an f-string ("100", "95.5").
