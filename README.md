@@ -39,6 +39,17 @@ What works:
 - Heaters: PID and watermark control on each reading, the heater's PWM sent
   ahead as Klipper sends it, verify_heater. Fans with kick start.
 
+- Phase correction (`[phase_correction]`): a port of
+  [klipper-phase-correction](https://github.com/tetsu97/klipper-phase-correction)
+  by tetsu97 (v0.16.0, GPLv3), which follows Prusa's phase stepping. The
+  motors' error over their electrical cycle is measured with the
+  accelerometer and cancelled by step timing; the plugin's profile.json,
+  its calibration and verification, its status object and API endpoints,
+  so its web panel and its Mainsail panel work through Moonraker. Compared
+  with Klipper v0.14.0 running the plugin on the same emulated printer: the
+  same correction applied to the steps, the same reduction of the motor
+  vibration (scribbler's true head, about -96 %).
+
 Not yet: several boards, probes and bed meshes, TMC drivers, macros, a
 network API, the ESP32-P4 port itself (docs/roadmap.md).
 
