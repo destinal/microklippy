@@ -368,6 +368,8 @@ pub struct Printer {
     pub force_move_enabled: bool,
     pub homing_override: Option<crate::homing::HomingOverride>,
     pub safe_z_home: Option<crate::safe_z_home::SafeZHome>,
+    /// query_endstops' last_query: (name, triggered)
+    pub query_endstops_last: Vec<(String, bool)>,
     /// Steppers lent to a module (stepper-lending.md).
     pub lent: Option<crate::lending::LentState>,
     pub probe: Option<crate::probe::Probe>,
@@ -475,6 +477,7 @@ impl Printer {
             force_move_enabled: false,
             homing_override: None,
             safe_z_home: None,
+            query_endstops_last: Vec::new(),
             lent: None,
             probe: None,
             prtouch: None,

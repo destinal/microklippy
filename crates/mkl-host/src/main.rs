@@ -34,6 +34,7 @@ mod printer;
 mod probe;
 mod prtouch;
 mod prtouch_cal;
+mod query_endstops;
 mod resonance;
 mod respond;
 mod safe_z_home;

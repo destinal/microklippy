@@ -125,7 +125,7 @@ unless the table says otherwise.
 | area | commands |
 |---|---|
 | moves and G-code state | G0, G1, G2 and G3 (with `[gcode_arcs]`), G4, G17-G19, G20 (refused, as in Klipper), G21, G90, G91, G92, M82, M83, M114, M220, M221, M400, M204, M18, M84, `SET_VELOCITY_LIMIT`, `SET_GCODE_OFFSET`, `SAVE_GCODE_STATE`, `RESTORE_GCODE_STATE`, `GET_POSITION`, `SET_PRESSURE_ADVANCE` |
-| homing | G28, `FORCE_MOVE`, `SET_KINEMATIC_POSITION` (with `SET_HOMED` and `CLEAR_HOMED`, as in v0.14) |
+| homing | G28, `FORCE_MOVE`, `SET_KINEMATIC_POSITION` (with `SET_HOMED` and `CLEAR_HOMED`, as in v0.14), `QUERY_ENDSTOPS`, M119 |
 | probing and mesh | `PROBE`, `PROBE_ACCURACY`, `PROBE_CALIBRATE`, `QUERY_PROBE`, `Z_OFFSET_APPLY_PROBE`, `Z_ENDSTOP_CALIBRATE`, `Z_OFFSET_APPLY_ENDSTOP`, `MANUAL_PROBE`, `ACCEPT`, `ABORT`, `TESTZ`, `NEXT`, `BLTOUCH_DEBUG`, `BLTOUCH_STORE`, `BED_MESH_CALIBRATE`, `BED_MESH_CLEAR`, `BED_MESH_MAP`, `BED_MESH_OFFSET`, `BED_MESH_OUTPUT`, `BED_MESH_PROFILE` |
 | heaters and fans | M104, M109, M140, M190, M105, M106, M107, `SET_HEATER_TEMPERATURE`, `TEMPERATURE_WAIT`, `TURN_OFF_HEATERS`, `PID_CALIBRATE`, `SET_FAN_SPEED`, `SET_TEMPERATURE_FAN_TARGET`, `SET_PIN` |
 | TMC drivers | `DUMP_TMC`, `SET_TMC_CURRENT`, `SET_TMC_FIELD`, `INIT_TMC` |
@@ -142,8 +142,7 @@ Partly supported:
   `MINIMUM_CRUISE_RATIO`. In `printer.cfg`, `minimum_cruise_ratio` is read
   and converted.
 
-Not ported yet, among Klipper's commands: `QUERY_ENDSTOPS`,
-`SET_STEPPER_ENABLE`, `QUERY_ADC`, `SET_EXTRUDER_ROTATION_DISTANCE`,
+Not ported yet, among Klipper's commands: `SET_STEPPER_ENABLE`, `QUERY_ADC`, `SET_EXTRUDER_ROTATION_DISTANCE`,
 `SYNC_EXTRUDER_MOTION`, `ACTIVATE_EXTRUDER`, `MANUAL_STEPPER`,
 `Z_TILT_ADJUST`, `QUAD_GANTRY_LEVEL`, `SCREWS_TILT_CALCULATE`,
 `BED_SCREWS_ADJUST`, `SET_RETRACTION`, G10 and G11, `SET_LED`, `SET_SERVO`,
@@ -242,8 +241,10 @@ behind it talk to it as they talk to Klipper.
 | Creality's network service (the one Creality Print talks to) | the K1C | Reports the print's state, layer and progress. After a Klipper service restart it once didn't reconnect; not investigated |
 | Fluidd's and Mainsail's pages on a K1 or KE, Fluidd anywhere, KlipperScreen, Creality Print starting a print, Creality's cloud | | Not tried yet. The emulated printers were kept off the internet |
 
-What's missing on the API side, on the mainline profile: the
-`query_endstops/status`, `motion_report/dump_*`, `adxl345/dump_adxl345` and
+The `query_endstops/status` endpoint answers as Klipper's does (checked
+against Klipper v0.14 on the Pi 3B + Octopus, with `QUERY_ENDSTOPS`, M119
+and the `query_endstops` status). What's missing on the API side, on the
+mainline profile: the `motion_report/dump_*`, `adxl345/dump_adxl345` and
 `pause_resume/*` endpoints (Moonraker sends `PAUSE`, `RESUME` and
 `CANCEL_PRINT` as G-code, which works). The Creality profiles add
 Creality's own endpoints (`pause_resume/*`, `breakheater`, `get_mesh`,

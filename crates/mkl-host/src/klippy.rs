@@ -560,6 +560,7 @@ impl Printer {
                     ("status", status),
                 ])))
             }
+            "query_endstops/status" if self.rails.len() == 3 => self.query_endstops_request(client, id),
             // bed_mesh's (mainline; not in Klipper v0.11: creality)
             "bed_mesh/dump_mesh" if self.bed_mesh.is_some() && !self.profile.creality => {
                 self.bed_mesh_dump_request(client, id, params)
@@ -596,6 +597,9 @@ impl Printer {
         .iter()
         .map(|s| s.to_string())
         .collect();
+        if self.rails.len() == 3 {
+            v.push("query_endstops/status".to_string());
+        }
         if self.bed_mesh.is_some() && !self.profile.creality {
             v.push("bed_mesh/dump_mesh".to_string());
         }

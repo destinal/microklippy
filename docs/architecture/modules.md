@@ -585,7 +585,10 @@ profile switches in the module they change (3.2). Done that way so far:
 - `bltouch` (Creality's four differences as switches);
 - `safe_z_home` (mainline only: no Creality printer has one);
 - the homing trigger's reason numbers (`trsync_start`, `trsync_trigger`):
-  Klipper v0.13 renumbered them; the Creality profiles keep v0.11's.
+  Klipper v0.13 renumbered them; the Creality profiles keep v0.11's;
+- `query_endstops` (the same module in v0.11 and v0.14): v0.14 names each
+  endstop after its stepper section (`stepper_x`), v0.11 (the Creality
+  profiles) by the axis (`x`).
 
 Still to do: `resonance_tester` and `shaper_calibrate` are the port of
 Creality's 1.3.3.46 files (Klipper v0.11 with Creality's changes). On the

@@ -166,7 +166,7 @@ impl Printer {
                     ("memavail", Value::Int(mem)),
                 ]));
             }
-            "query_endstops" => return Some(dict(vec![("last_query", dict(vec![]))])),
+            "query_endstops" => return Some(self.query_endstops_status()),
             "custom_macro" => return self.custom_macro_status(),
             "z_compensate" if self.z_compensate.is_some() => {
                 let n = self.z_compensate_status().unwrap_or(0);

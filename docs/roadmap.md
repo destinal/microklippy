@@ -59,7 +59,6 @@ Gaps found so far on the mainline profile (compatibility.md lists the rest):
 - `temperature_mcu`: the calibration figures of chips other than STM32 and
   the GD32F303 (RP2040, SAMD, LPC176x, AVR, ...). They get the STM32F1's
   now, so the reading is wrong; Klipper has their figures, or refuses.
-- `QUERY_ENDSTOPS` and the `query_endstops/status` endpoint.
 - The toolhead on v0.14: `minimum_cruise_ratio` in its status and
   `SET_VELOCITY_LIMIT MINIMUM_CRUISE_RATIO=`, where it still shows v0.11's
   `max_accel_to_decel` and takes `ACCEL_TO_DECEL`.

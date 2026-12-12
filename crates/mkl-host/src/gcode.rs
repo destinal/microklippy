@@ -774,6 +774,16 @@ impl Printer {
         if self.rails.len() == 3 && (self.rails.iter().all(|r| !r.endstops.is_empty()) || self.prtouch_handover()) {
             self.register_command("G28", crate::homing::cmd_g28, false, None)?;
         }
+        // query_endstops (loaded with the rails, on every profile: the same in v0.11 and v0.14)
+        if self.rails.len() == 3 {
+            self.register_command(
+                "QUERY_ENDSTOPS",
+                crate::query_endstops::cmd_query_endstops,
+                false,
+                Some("Report on the status of each endstop"),
+            )?;
+            self.register_command("M119", crate::query_endstops::cmd_query_endstops, false, None)?;
+        }
         // toolhead
         self.register_command("G4", cmd_g4, false, None)?;
         self.register_command(
