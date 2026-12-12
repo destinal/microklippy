@@ -225,6 +225,8 @@ pub struct HeaterObj {
     pub adc: usize,
     pub pwm: usize,
     pub sensor: Thermistor,
+    /// Creality's adc_temperature temp_offset_flag: a piecewise correction of the reading
+    pub temp_offset_flag: bool,
     pub min_temp: f64,
     pub max_temp: f64,
     pub target: f64,
@@ -369,6 +371,7 @@ pub struct Printer {
     pub lent: Option<crate::lending::LentState>,
     pub probe: Option<crate::probe::Probe>,
     pub prtouch: Option<crate::prtouch::Prtouch>,
+    pub bltouch: Option<crate::bltouch::BlTouch>,
     /// The motors that are on (the motion core's stepper indices), from its reports.
     pub motors_on: std::collections::BTreeSet<usize>,
     /// [bed_mesh] (its move transform is gcode_move's when present)
@@ -471,6 +474,7 @@ impl Printer {
             lent: None,
             probe: None,
             prtouch: None,
+            bltouch: None,
             motors_on: std::collections::BTreeSet::new(),
             bed_mesh: None,
             vsd: None,
@@ -1102,6 +1106,7 @@ impl Printer {
             }
             ("filament_switch_sensor", true) => self.load_filament_sensor(name)?,
             ("tmc2209", true) => self.load_tmc2209(name)?,
+            ("tmc2208", true) => self.load_tmc2208(name)?,
             ("force_move", false) => {
                 let on = self.cfg.get_bool(name, "enable_force_move", Some(false))?.unwrap_or(false);
                 self.register_command("FORCE_MOVE", crate::homing::cmd_force_move, false, Some("Manually move a stepper; invalidates kinematics"))?;
@@ -1111,9 +1116,10 @@ impl Printer {
                 self.force_move_enabled = on;
             }
             ("homing_override", false) => self.load_homing_override(name)?,
-            ("prtouch_v2", false) if self.profile.creality => self.load_prtouch(name)?,
+            ("prtouch_v2", false) if self.prtouch_handover() => self.load_prtouch(name)?,
+            ("bltouch", false) => self.load_bltouch(name)?,
             // [prtouch default]: the saved version prtouch's check_bed_mesh compares (get_prefix_sections)
-            ("prtouch", true) if self.profile.creality && self.cfg.has_section("prtouch_v2") => {
+            ("prtouch", true) if self.prtouch_handover() => {
                 let _ = self.cfg.get(name, "version");
             }
             ("bed_mesh", false) => self.load_bed_mesh(name)?,
@@ -1357,7 +1363,9 @@ impl Printer {
         self.pwms[pwm].cycle_time = cycle;
         self.pwms[pwm].max_duration = 5.0; // MAX_HEAT_TIME
         self.obj.sensor_order.push(sec.to_string());
+        let temp_offset_flag = self.profile.creality && self.cfg.get_bool(sec, "temp_offset_flag", Some(false))?.unwrap_or(false);
         self.heaters.push(HeaterObj {
+            temp_offset_flag,
             name: sec.to_string(),
             adc,
             pwm,
@@ -1473,6 +1481,21 @@ impl Printer {
         let si = self.printer_stepper(sec, axis)?;
         let endstop_pin = self.cfg.get_str(sec, "endstop_pin")?;
         let p = parse_pin(&endstop_pin, true, true)?;
+        // probe:z_virtual_endstop: the probe's own endstop (PrinterProbe.setup_pin())
+        if p.chip == "probe" {
+            if p.pin != "z_virtual_endstop" {
+                return Err("Probe virtual endstop only useful as endstop pin".into());
+            }
+            if p.invert || p.pullup != 0 {
+                return Err("Can not pullup/invert probe virtual endstop".into());
+            }
+            let Some(b) = &self.bltouch else {
+                return Err("Unknown pin chip name 'probe'".into());
+            };
+            let (ei, pe) = (b.endstop, b.position_endstop);
+            self.bltouch_add_z_steppers(&[si]);
+            return self.finish_rail(sec, si, ei, Some(pe));
+        }
         let mut tmc_drv = None;
         let p = if p.pin == "virtual_endstop" {
             match self.tmc_by_chip(&p.chip) {
@@ -1489,6 +1512,19 @@ impl Printer {
         } else {
             p
         };
+        let ei = self.new_endstop(&p, sec.trim_start_matches("stepper_"), tmc_drv)?;
+        let ti = self.endstops[ei].trsyncs[0];
+        self.trsyncs[ti].steppers.push(si);
+        self.finish_rail(sec, si, ei, None)
+    }
+
+    /// mcu.setup_pin('endstop', ...): an MCU_endstop and its trsync (no steppers yet).
+    pub fn setup_endstop(&mut self, pin_desc: &str, name: &str) -> PResult<usize> {
+        let p = parse_pin(pin_desc, true, true)?;
+        self.new_endstop(&p, name, None)
+    }
+
+    fn new_endstop(&mut self, p: &mkl_config::pins::PinParams, name: &str, tmc: Option<usize>) -> PResult<usize> {
         let mcu = self.mcu_of(&p.chip)?;
         // MCU_endstop: its oid, then its trsync's
         let oid = self.mcus[mcu].create_oid();
@@ -1499,9 +1535,9 @@ impl Printer {
             invert: p.invert,
             oid,
             trsyncs: Vec::new(),
-            name: sec.trim_start_matches("stepper_").to_string(),
+            name: name.to_string(),
             rest_ticks: 0,
-            tmc: tmc_drv,
+            tmc,
         });
         let ei = self.endstops.len() - 1;
         self.mcus[mcu].callbacks.push(Cb::Endstop(ei));
@@ -1511,12 +1547,21 @@ impl Printer {
             mcu,
             oid: toid,
             queue: q,
-            steppers: vec![si],
+            steppers: Vec::new(),
         });
         let ti = self.trsyncs.len() - 1;
         self.mcus[mcu].callbacks.push(Cb::Trsync(ti));
         self.endstops[ei].trsyncs.push(ti);
-        let position_endstop = self.cfg.get_f64(sec, "position_endstop", None)?;
+        Ok(ei)
+    }
+
+    /// The rest of stepper.PrinterRail(): positions and homing settings. `probe_pe`: the
+    /// probe's position_endstop (its z_offset) for a probe:z_virtual_endstop.
+    fn finish_rail(&mut self, sec: &str, si: usize, ei: usize, probe_pe: Option<f64>) -> PResult<()> {
+        let position_endstop = match probe_pe {
+            Some(v) => v,
+            None => self.cfg.get_f64(sec, "position_endstop", None)?,
+        };
         let position_min = self.cfg.get_f64(sec, "position_min", Some(0.))?;
         let position_max = self.cfg.get_f64(sec, "position_max", None)?;
         if position_endstop < position_min || position_endstop > position_max {
@@ -2148,7 +2193,8 @@ impl Printer {
             clock,
             pos: last_pos,
         });
-        Ok(())
+        // stepper:sync_mcu_position
+        self.tmc_sync_mcu_pos(i)
     }
 
     fn last_receive_time(&self, _m: &Msg) -> u64 {
@@ -2178,7 +2224,10 @@ impl Printer {
             + mkl_time::secs(self.adcs[ai].sample_time * self.adcs[ai].sample_count as f64);
         match self.adcs[ai].owner {
             AdcOwner::Heater(h) => {
-                let temp = self.heaters[h].sensor.calc_temp(v);
+                let mut temp = self.heaters[h].sensor.calc_temp(v);
+                if self.heaters[h].temp_offset_flag {
+                    temp = creality_temp_offset(temp);
+                }
                 self.temperature_callback(h, read_time, temp);
             }
             AdcOwner::None => {}
@@ -2234,4 +2283,20 @@ pub fn error_help(msg: &str) -> &'static str {
         }
     }
     ""
+}
+
+/// Creality's adc_temperature.py with temp_offset_flag (the KE's heater_bed): readings between
+/// 40 and 118.4 C stretched piecewise (52 reads as 50, 84.4 as 80). Stock leaves a reading of
+/// exactly 40.0 undefined (an internal error); it is kept as read here.
+fn creality_temp_offset(t: f64) -> f64 {
+    let vpt = [40., 52., 84.4, 118.4];
+    if t > vpt[0] && t < vpt[1] {
+        (t - vpt[0]) * (10. / (vpt[1] - vpt[0])) + vpt[0]
+    } else if t >= vpt[1] && t < vpt[2] {
+        (t - vpt[1]) * (30. / (vpt[2] - vpt[1])) + 50.
+    } else if t >= vpt[2] {
+        (t - vpt[2]) * (30. / (vpt[3] - vpt[2])) + 80.
+    } else {
+        t
+    }
 }

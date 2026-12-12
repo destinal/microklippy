@@ -368,7 +368,7 @@ impl Printer {
     // ---------------------------------------------------------------
     // endstops and trsync (mcu.MCU_endstop, mcu.MCU_trsync)
 
-    fn home_start(&mut self, e: usize, print_time: u64, rest_time: f64, triggered: bool) -> PResult<()> {
+    pub fn home_start(&mut self, e: usize, print_time: u64, rest_time: f64, triggered: bool) -> PResult<()> {
         let mcu = self.endstops[e].mcu;
         let clock = self.print_time_to_clock(mcu, print_time);
         let rest_ticks = self.print_time_to_clock(mcu, print_time + mkl_time::secs(rest_time)) as i64 - clock as i64;
@@ -455,7 +455,7 @@ impl Printer {
 
     /// home_wait(): the trigger time (print time), 0 if the move ended
     /// without a trigger, None on a communication timeout.
-    fn home_wait(&mut self, e: usize, home_end_time: u64) -> PResult<Option<u64>> {
+    pub fn home_wait(&mut self, e: usize, home_end_time: u64) -> PResult<Option<u64>> {
         let mcu = self.endstops[e].mcu;
         let end_clock = self.print_time_to_clock(mcu, home_end_time);
         self.motion(ToMotion::SetHomeEndTime { clock: end_clock });
@@ -501,6 +501,20 @@ impl Printer {
         Ok(Some(self.clock_to_print_time(mcu, (next_clock as i64 - rest) as u64)))
     }
 
+    /// MCU_endstop.query_endstop(print_time): the pin's state at that time.
+    pub fn endstop_query(&mut self, e: usize, print_time: u64) -> PResult<bool> {
+        let (mcu, oid, invert) = (self.endstops[e].mcu, self.endstops[e].oid, self.endstops[e].invert);
+        let ti = self.endstops[e].trsyncs[0];
+        let q = self.trsyncs[ti].queue;
+        let clock = self.print_time_to_clock(mcu, print_time);
+        let data = self.mcus[mcu]
+            .dict
+            .encode_text(&format!("endstop_query_state oid={oid}"))
+            .map_err(|e| e.to_string())?;
+        let p = self.query(mcu, data, "endstop_state", Some(oid as i64), q, clock, 0)?;
+        Ok((p.int("pin_value") != 0) ^ invert)
+    }
+
     fn note_homing_end(&mut self, s: usize) -> PResult<()> {
         let (mcu, oid) = (self.steppers[s].mcu, self.steppers[s].oid);
         let reset = self.mcus[mcu]
@@ -517,11 +531,16 @@ impl Printer {
     // ---------------------------------------------------------------
     // homing (homing.HomingMove, homing.Homing, cartesian.home_axis)
 
-    fn stepper_state(&mut self, s: usize, clock: u64) -> MotionState {
+    pub fn stepper_state(&mut self, s: usize, clock: u64) -> MotionState {
         self.sync(Some((self.steppers[s].motion, clock)))
     }
 
-    fn homing_move(&mut self, endstops: &[(usize, String)], movepos: [Pos; 4], speed: f64) -> PResult<[Pos; 4]> {
+    fn homing_move(&mut self, endstops: &[(usize, String)], movepos: [Pos; 4], speed: f64, probe_pos: bool) -> PResult<[Pos; 4]> {
+        // homing:homing_move_begin: a probe lowers its pin (probe.probe_prepare())
+        let probe_e = endstops.iter().any(|(e, _)| self.is_bltouch_endstop(*e));
+        if probe_e {
+            self.bltouch_probe_prepare()?;
+        }
         self.flush_step_generation();
         // the steppers' commanded positions before the move
         let all: Vec<usize> = self.rails.iter().flat_map(|r| r.steppers.clone()).collect();
@@ -566,12 +585,14 @@ impl Printer {
                 }
             }
             let rest_time = if max_steps <= 0. { 0.001 } else { move_t / max_steps };
+            let rest_time = self.bltouch_rest_time(*e, rest_time);
             self.home_start(*e, print_time, rest_time, true)?;
         }
         self.dwell(HOMING_START_DELAY);
         let mut error: Option<String> = None;
+        let first = endstops.first().map(|(_, n)| n.clone()).unwrap_or_default();
         if let Err(e) = self.drip_move(movepos, speed) {
-            error = Some(format!("Error during homing move: {e}"));
+            error = Some(self.homing_error(20, &first, &e));
         }
         // a drip move stopped by its trigger ends before the time it was planned to end at
         self.th.planned_pt = 0;
@@ -585,12 +606,12 @@ impl Printer {
                 }
                 None => {
                     if error.is_none() {
-                        error = Some(format!("Communication timeout during homing {name}"));
+                        error = Some(self.homing_error(21, &first, name));
                     }
                 }
                 Some(_) => {
                     if error.is_none() {
-                        error = Some(format!("No trigger on {name} after full movement"));
+                        error = Some(self.homing_error(22, &first, name));
                     }
                 }
             }
@@ -603,10 +624,19 @@ impl Printer {
             sp.halt_pos = st.mcu_pos;
             sp.trig_pos = st.past_mcu_pos;
         }
-        let trigpos = movepos;
+        let mut trigpos = movepos;
         let mut haltpos = movepos;
         let over: Vec<(usize, i64)> = sps.iter().map(|sp| (sp.stepper, sp.halt_pos - sp.trig_pos)).collect();
-        if over.iter().any(|(_, o)| *o != 0) {
+        if probe_pos {
+            // the position at the trigger (and at the halt) from the steps each stepper took
+            let trig: Vec<(usize, i64)> = sps.iter().map(|sp| (sp.stepper, sp.trig_pos - sp.start_pos)).collect();
+            let halt: Vec<(usize, i64)> = sps.iter().map(|sp| (sp.stepper, sp.halt_pos - sp.start_pos)).collect();
+            trigpos = self.calc_toolhead_pos(&kin_spos, &trig, movepos[3]);
+            haltpos = trigpos;
+            if trig != halt {
+                haltpos = self.calc_toolhead_pos(&kin_spos, &halt, movepos[3]);
+            }
+        } else if over.iter().any(|(_, o)| *o != 0) {
             self.set_position(movepos, &[]);
             // calc_toolhead_pos(halt_kin_spos, over_steps): every kinematic stepper's position
             // with its overshoot, back to the toolhead's
@@ -630,6 +660,15 @@ impl Printer {
         }
         self.set_position(haltpos, &[]);
         self.homing_positions = sps.iter().map(|sp| (sp.stepper, sp.start_pos, sp.trig_pos)).collect();
+        // homing:homing_move_end: the probe's pin up again and its check (probe.probe_finish())
+        if probe_e {
+            let no_movement = sps.iter().any(|sp| sp.start_pos == sp.trig_pos);
+            if let Err(e) = self.bltouch_probe_finish(no_movement) {
+                if error.is_none() {
+                    error = Some(e);
+                }
+            }
+        }
         if let Some(e) = error {
             return Err(e);
         }
@@ -638,6 +677,78 @@ impl Printer {
             self.tmc_homing(d, false)?;
         }
         Ok(trigpos)
+    }
+
+    /// HomingMove.calc_toolhead_pos(kin_spos, offsets): each kinematic stepper's position at the
+    /// move's start plus its steps, back through the kinematics.
+    fn calc_toolhead_pos(&self, kin_spos: &std::collections::HashMap<usize, Pos>, offsets: &[(usize, i64)], e: Pos) -> [Pos; 4] {
+        let mut spos = [0i64; 3];
+        for r in &self.rails {
+            for &s in &r.steppers {
+                let o = offsets.iter().find(|(x, _)| *x == s).map(|(_, o)| *o).unwrap_or(0);
+                let dist = (o as i128 * self.steppers[s].rd_pm() as i128 / self.steppers[s].steps_per_rotation as i128) as i64;
+                spos[self.steppers[s].axis] = kin_spos.get(&s).copied().unwrap_or(0) + dist;
+            }
+        }
+        let mut pos = self.th.commanded_pos;
+        if self.corexy {
+            pos[0] = (spos[0] + spos[1]) / 2;
+            pos[1] = (spos[0] - spos[1]) / 2;
+            pos[2] = spos[2];
+        } else {
+            pos[..3].copy_from_slice(&spos);
+        }
+        pos[3] = e;
+        pos
+    }
+
+    /// homing.probing_move(mcu_probe, pos, speed): a homing move on the probe's endstop that
+    /// returns the position at the trigger.
+    pub fn probing_move(&mut self, e: usize, pos: [Pos; 4], speed: f64) -> PResult<[f64; 3]> {
+        let endstops = vec![(e, "probe".to_string())];
+        let epos = match self.homing_move(&endstops, pos, speed, true) {
+            Ok(p) => p,
+            Err(err) => {
+                if self.shutdown.is_some() {
+                    return Err(r#"{"code": "key5", "msg": "Probing failed due to printer shutdown"}"#.into());
+                }
+                return Err(err);
+            }
+        };
+        if self.homing_positions.iter().any(|(_, start, trig)| start == trig) {
+            return Err(r#"{"code": "key6", "msg": "Probe triggered prior to movement"}"#.into());
+        }
+        Ok([pos_mm(epos[0]), pos_mm(epos[1]), pos_mm(epos[2])])
+    }
+
+    /// homing.py's errors: upstream's texts; Creality's JSON objects, keyed per axis (from the first
+    /// endstop's name) on the K1 line and key20 to key23 on the Nebula line. The K1 line's key23 has
+    /// its code unquoted, as stock writes it.
+    fn homing_error(&self, kind: u32, first: &str, arg: &str) -> String {
+        if !self.profile.creality {
+            return match kind {
+                20 => format!("Error during homing move: {arg}"),
+                21 => format!("Communication timeout during homing {arg}"),
+                22 => format!("No trigger on {arg} after full movement"),
+                _ => format!("Endstop {arg} still triggered after retract"),
+            };
+        }
+        let axis_key = |base: u32| match first {
+            "x" => format!("key{}", 573 + kind - 20),
+            "y" => format!("key{}", 577 + kind - 20),
+            "z" => format!("key{}", 581 + kind - 20),
+            _ => format!("key{base}"),
+        };
+        let key = if self.profile.nebula { format!("key{kind}") } else { axis_key(kind) };
+        match kind {
+            20 => format!(r#"{{"code":"{key}", "msg":"Error during homing move: {arg}", "values": [{arg}]}}"#),
+            21 => format!(r#"{{"code":"{key}", "msg":"Communication timeout during homing {arg}", "values": ["{arg}"]}}"#),
+            22 => format!(r#"{{"code":"{key}", "msg":"No trigger on {arg} after full movement", "values": ["{arg}"]}}"#),
+            _ if self.profile.nebula => {
+                format!(r#"{{"code":"{key}", "msg":"Endstop {arg} still triggered after retract", "values": ["{arg}"]}}"#)
+            }
+            _ => format!(r#"{{"code":{key}, "msg":"Endstop {arg} still triggered after retract", "values": ["{arg}"]}}"#),
+        }
     }
 
     fn fill_coord(&self, coord: [Option<Pos>; 4]) -> [Pos; 4] {
@@ -651,6 +762,20 @@ impl Printer {
     }
 
     fn home_rails(&mut self, rail: usize, forcepos: [Option<Pos>; 4], movepos: [Option<Pos>; 4]) -> PResult<()> {
+        // homing:home_rails_begin / _end: a rail that homes on the probe brackets it in
+        // multi_probe_begin() / multi_probe_end()
+        let on_probe = self.rails[rail].endstops.iter().any(|(e, _)| self.is_bltouch_endstop(*e));
+        if on_probe {
+            self.probe_multi_probe_begin()?;
+        }
+        self.home_rails_moves(rail, forcepos, movepos)?;
+        if on_probe {
+            self.probe_multi_probe_end()?;
+        }
+        Ok(())
+    }
+
+    fn home_rails_moves(&mut self, rail: usize, forcepos: [Option<Pos>; 4], movepos: [Option<Pos>; 4]) -> PResult<()> {
         let homing_axes: Vec<usize> = (0..3).filter(|&a| forcepos[a].is_some()).collect();
         let startpos = self.fill_coord(forcepos);
         let homepos = self.fill_coord(movepos);
@@ -665,7 +790,7 @@ impl Printer {
                 r.second_homing_speed,
             )
         };
-        self.homing_move(&endstops, homepos, speed)?;
+        self.homing_move(&endstops, homepos, speed, false)?;
         if retract_dist != 0. {
             let startpos = self.fill_coord(forcepos);
             let homepos = self.fill_coord(movepos);
@@ -680,14 +805,15 @@ impl Printer {
             }
             self.move_to(retractpos, retract_speed)?;
             self.set_position(newstart, &[]);
-            self.homing_move(&endstops, homepos, second_speed)?;
+            self.homing_move(&endstops, homepos, second_speed, false)?;
             let still: Option<String> = self
                 .homing_positions
                 .iter()
                 .find(|(_, start, trig)| start == trig)
                 .map(|(s, _, _)| self.steppers[*s].name.trim_start_matches("stepper_").to_string());
             if let Some(name) = still {
-                return Err(format!("Endstop {name} still triggered after retract"));
+                let first = endstops.first().map(|(_, n)| n.clone()).unwrap_or_default();
+                return Err(self.homing_error(23, &first, &name));
             }
         }
         self.flush_step_generation();

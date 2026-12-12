@@ -32,6 +32,7 @@ mod printer;
 mod shaper_calibrate;
 mod pid_calibrate;
 mod probe;
+mod bltouch;
 mod prtouch;
 mod prtouch_cal;
 mod resonance;
@@ -314,6 +315,8 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         p.setup_motion();
         p.tmc_connect();
         p.query_stepper_positions()?;
+        // bltouch's klippy:connect
+        p.bltouch_connect();
         // bed_mesh's klippy:connect
         p.bed_mesh_connect()?;
         Ok(())
@@ -372,6 +375,12 @@ fn finish(
     };
     if r == ExitReason::FirmwareRestart && motion.is_some() {
         p.firmware_restart_mcus();
+    }
+    // klippy:disconnect: gcode's handler tells the output subscribers (Creality's screen shows it as
+    // error 3000); the clients' writer threads get a moment to send it before the sockets close
+    if api.is_some() {
+        p.respond_info("Klipper state: Disconnect", false);
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let started = clock::now();
     let _ = mtx.send(MotionIn::Cmd(ToMotion::Quit));

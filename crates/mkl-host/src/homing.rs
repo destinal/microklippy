@@ -51,7 +51,7 @@ impl Printer {
         if axes.is_empty() {
             axes = vec![0, 1, 2];
         }
-        if self.profile.creality && self.cfg.has_section("prtouch_v2") {
+        if self.prtouch_handover() {
             for a in axes {
                 if a < 2 {
                     self.home(&[a])?;

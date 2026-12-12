@@ -1408,8 +1408,9 @@ impl Printer {
             return Err(self.gen_error(e));
         }
         bmc.orig_points = bmc.points.clone();
+        let handover = self.prtouch_handover();
         let cfg = &self.cfg;
-        bmc.probe_helper = ProbePointsHelper::new(cfg, sec, bmc_probe_finalize, Some(bmc.adjusted_points()))?;
+        bmc.probe_helper = ProbePointsHelper::new(cfg, sec, bmc_probe_finalize, Some(bmc.adjusted_points()), handover)?;
         bmc.probe_helper.minimum_points(self, 3)?;
         bmc.probe_helper.use_xy_offsets(true);
         self.register_command("BED_MESH_CALIBRATE", cmd_bed_mesh_calibrate, false, Some("Perform Mesh Bed Leveling"))?;

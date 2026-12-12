@@ -29,6 +29,9 @@ use std::io::{Read, Seek, SeekFrom};
 
 const VALID_GCODE_EXTS: [&str; 3] = ["gcode", "g", "gco"];
 const LAYER_KEYS: [&str; 7] = ["; layer #", ";LAYER:", "; layer:", "; LAYER:", ";AFTER_LAYER_CHANGE", ";LAYER_CHANGE", "; CHANGE_LAYER"];
+/// The Nebula line's virtual_sdcard (firmware 1.1.0.12): fewer keys, and every key line counts a layer
+/// (the K1 line's counts only lines with the first key seen in the file).
+const LAYER_KEYS_NEBULA: [&str; 5] = [";LAYER:", "; layer:", "; LAYER:", ";AFTER_LAYER_CHANGE", ";LAYER_CHANGE"];
 
 fn path_of(name: &str) -> String {
     format!("{USERDATA}/{name}")
@@ -1355,12 +1358,14 @@ impl Printer {
             }
         }
         // layers
-        if let Some(k) = LAYER_KEYS.iter().find(|k| line.starts_with(*k)) {
+        let nebula = self.profile.nebula;
+        let keys: &[&str] = if nebula { &LAYER_KEYS_NEBULA } else { &LAYER_KEYS };
+        if let Some(k) = keys.iter().find(|k| line.starts_with(*k)) {
             let v = self.vsd.as_mut().unwrap();
             if v.layer_key.is_empty() {
                 v.layer_key = k.to_string();
             }
-            if line.starts_with(v.layer_key.as_str()) {
+            if nebula || line.starts_with(v.layer_key.as_str()) {
                 v.layer += 1;
                 let l = v.layer;
                 if let Err(e) = std::fs::write(path_of("gcode_layer.json"), crate::klippy::py_json_dumps(&json!({ "layer": l }))) {
@@ -1372,14 +1377,14 @@ impl Printer {
             let v = self.vsd.as_ref().unwrap();
             (v.print_first_layer, v.count_g1)
         };
-        if first_layer && cg1 >= 20 && LAYER_KEYS.iter().any(|k| line.starts_with(*k)) {
+        if first_layer && cg1 >= 20 && keys.iter().any(|k| line.starts_with(*k)) {
             klog!("print_first_layer layer_key:{line}");
             self.run_script("FIRST_FLOOR_PAUSE")?;
             self.vsd.as_mut().unwrap().first_layer_stop = true;
         }
         // timelapse frames
         let delay = self.vsd.as_ref().unwrap().run.delay_switch;
-        if delay && LAYER_KEYS.iter().any(|k| line.starts_with(*k)) && exists("/tmp/camera_main") {
+        if delay && keys.iter().any(|k| line.starts_with(*k)) && exists("/tmp/camera_main") {
             self.timelapse_frame()?;
             self.vsd.as_mut().unwrap().run.cam_layer_count += 1;
         }

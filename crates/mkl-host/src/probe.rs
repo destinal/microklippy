@@ -13,6 +13,12 @@ use crate::printer::{PResult, Printer};
 use crate::toolhead::pos_mm;
 use mkl_motion::trapq::mm64_to_pos;
 
+const PROBE_HINT_TIMEOUT: &str = "
+If the probe did not move far enough to trigger, then
+consider reducing the Z axis minimum position so the probe
+can travel further (the Z minimum position can be negative).
+";
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum SamplesResult {
     Median,
@@ -103,7 +109,11 @@ impl Printer {
     }
 
     pub fn probe_multi_probe_begin(&mut self) -> PResult<()> {
-        self.prtouch_multi_probe_begin()?;
+        if self.bltouch.is_some() {
+            self.bltouch_multi_probe_begin();
+        } else {
+            self.prtouch_multi_probe_begin()?;
+        }
         self.pr_mut().multi_probe_pending = true;
         Ok(())
     }
@@ -111,7 +121,11 @@ impl Printer {
     pub fn probe_multi_probe_end(&mut self) -> PResult<()> {
         if self.pr().multi_probe_pending {
             self.pr_mut().multi_probe_pending = false;
-            self.prtouch_multi_probe_end()?;
+            if self.bltouch.is_some() {
+                self.bltouch_multi_probe_end()?;
+            } else {
+                self.prtouch_multi_probe_end()?;
+            }
         }
         Ok(())
     }
@@ -125,10 +139,29 @@ impl Printer {
         }
     }
 
-    /// probe._probe(): homing's probing_move, handed to prtouch's run_G29_Z.
-    fn probe_once(&mut self, _speed: f64) -> PResult<[f64; 3]> {
+    /// probe._probe(): homing's probing_move (the K1 line hands it to prtouch's run_G29_Z).
+    /// `z_offset_auto`: the command line starts with Z_OFFSET_AUTO (the Nebula line's message).
+    fn probe_once(&mut self, speed: f64, z_offset_auto: bool) -> PResult<[f64; 3]> {
         if self.th.limits[2].0 > self.th.limits[2].1 {
             return Err(r#"{"code":"key96", "msg": "Must home before probe", "values": []}"#.into());
+        }
+        if let Some(e) = self.bltouch.as_ref().map(|b| b.endstop) {
+            let mut pos = self.th.commanded_pos;
+            pos[2] = mm64_to_pos(self.pr().z_position);
+            let epos = match self.probing_move(e, pos, speed) {
+                Ok(p) => p,
+                Err(err) => {
+                    if err.contains("Timeout during endstop homing") {
+                        return Err(err + PROBE_HINT_TIMEOUT);
+                    }
+                    return Err(err);
+                }
+            };
+            // the Nebula line reports the height less the probe's z_offset
+            let z = if self.profile.nebula { epos[2] - self.pr().z_offset } else { epos[2] };
+            let head = if z_offset_auto { "Z_OFFSET_AUTO probe at" } else { "probe at" };
+            self.respond_info(&format!("{head} {:.3},{:.3} is z={z:.6}", epos[0], epos[1]), true);
+            return Ok(epos);
         }
         let epos = match self.prtouch_run_g29_z() {
             Ok(p) => p,
@@ -214,8 +247,31 @@ impl Printer {
         let probexy = [pos_mm(self.th.commanded_pos[0]), pos_mm(self.th.commanded_pos[1])];
         let mut retries = 0;
         let mut positions: Vec<[f64; 3]> = Vec::new();
+        let z_offset_auto = g.commandline.starts_with("Z_OFFSET_AUTO");
         while (positions.len() as i64) < sample_count {
-            let pos = self.probe_once(speed)?;
+            let pos = match self.probe_once(speed, z_offset_auto) {
+                Ok(p) => p,
+                // the Nebula line: up to five more tries after a communication timeout
+                Err(reason) if self.profile.nebula => {
+                    crate::klog!("{reason}");
+                    let mut got = None;
+                    if reason.contains("Communication timeout during homing") {
+                        for _ in 0..5 {
+                            self.manual_move([Some(probexy[0]), Some(probexy[1]), Some(2. + sample_retract_dist)], lift_speed)?;
+                            self.pause(5 * mkl_time::HOST_HZ);
+                            match self.probe_once(speed, false) {
+                                Ok(p) => {
+                                    got = Some(p);
+                                    break;
+                                }
+                                Err(e) => crate::klog!("{e}"),
+                            }
+                        }
+                    }
+                    got.ok_or(reason)?
+                }
+                Err(e) => return Err(e),
+            };
             positions.push(pos);
             let zmax = positions.iter().map(|p| p[2]).fold(f64::MIN, f64::max);
             let zmin = positions.iter().map(|p| p[2]).fold(f64::MAX, f64::min);
@@ -264,7 +320,7 @@ fn cmd_probe(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
 /// QUERY_PROBE
 fn cmd_query_probe(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     let pt = p.get_last_move_time();
-    let res = p.prtouch_query_endstop(pt)?;
+    let res = if p.bltouch.is_some() { p.bltouch_query()? } else { p.prtouch_query_endstop(pt)? };
     p.pr_mut().last_state = res;
     p.respond_info(&format!("probe: {}", if res { "TRIGGERED" } else { "open" }), true);
     Ok(())
@@ -294,7 +350,7 @@ fn cmd_probe_accuracy(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     p.probe_multi_probe_begin()?;
     let mut positions: Vec<[f64; 3]> = Vec::new();
     while (positions.len() as i64) < sample_count {
-        let pos = p.probe_once(speed)?;
+        let pos = p.probe_once(speed, false)?;
         positions.push(pos);
         p.manual_move([None, None, Some(pos[2] + sample_retract_dist)], lift_speed)?;
     }
@@ -349,7 +405,14 @@ impl Printer {
 /// Z_OFFSET_APPLY_PROBE: the probe's z_offset less the G-code Z offset, staged for SAVE_CONFIG.
 fn cmd_z_offset_apply_probe(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     let offset = pos_mm(p.gm.homing_position[2]);
-    let new = p.pr().z_offset - offset;
+    if p.profile.nebula && offset == 0. {
+        p.respond_info("Nothing to do: Z Offset is 0", true);
+        return Ok(());
+    }
+    let mut new = p.pr().z_offset - offset;
+    if p.profile.nebula && new < 0. {
+        new = 0.;
+    }
     let name = p.pr().name.clone();
     p.respond_info(
         &format!("{name}: z_offset: {new:.3}\nThe SAVE_CONFIG command will update the printer config file\nwith the above and restart the printer."),
@@ -360,7 +423,7 @@ fn cmd_z_offset_apply_probe(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     pr.z_offset_calibrate = new;
     pr.z_offset_change_flag = true;
     // record_gcode_offset_when_printing(): kept for a power-loss resume
-    if p.profile.creality && p.is_printing() {
+    if p.profile.creality && !p.profile.nebula && p.is_printing() {
         p.print_file_name_set("SET_GCODE_OFFSET", serde_json::json!(new));
     }
     Ok(())
@@ -422,7 +485,14 @@ impl ProbePointsHelper {
     }
 
     /// ProbePointsHelper(config, finalize_callback, default_points)
-    pub fn new(cfg: &mkl_config::Config, sec: &str, finalize: PointsFinalize, default_points: Option<Vec<[f64; 2]>>) -> PResult<Self> {
+    /// `handover`: the K1 line's travel through prtouch (Printer::prtouch_handover()).
+    pub fn new(
+        cfg: &mkl_config::Config,
+        sec: &str,
+        finalize: PointsFinalize,
+        default_points: Option<Vec<[f64; 2]>>,
+        handover: bool,
+    ) -> PResult<Self> {
         // Read config settings
         let mut probe_points = default_points.clone().unwrap_or_default();
         if default_points.is_none() || cfg.get(sec, "points").is_some() {
@@ -432,7 +502,7 @@ impl ProbePointsHelper {
         }
         let horizontal_move_z = cfg.get_f64(sec, "horizontal_move_z", Some(5.))?;
         let speed = crate::bed_mesh::cfg_float(cfg, sec, "speed", Some(50.), None, None, Some(0.))?;
-        let probe_type = if cfg.has_section("prtouch_v2") {
+        let probe_type = if handover {
             "prtouch_v2"
         } else if cfg.has_section("bltouch") {
             "bltouch"

@@ -28,6 +28,10 @@ pub struct Profile {
     pub id: String,
     /// Creality's patch set (errors as JSON objects, their endpoints and files).
     pub creality: bool,
+    /// Creality's Nebula Pad line (firmware 1.1.0.x: the Ender-3 V3 KE, the CR-10 SE, the Nebula kit): the
+    /// K1 patch set with its own differences (no prtouch hand-over in homing and probing, a CR-Touch probe,
+    /// fewer error keys).
+    pub nebula: bool,
     /// What `info` reports as klipper_path.
     pub klipper_path: String,
     /// Why this profile was chosen.
@@ -40,6 +44,7 @@ impl Profile {
         let mk = |id: &str, reason: String| Profile {
             id: id.to_string(),
             creality: id.starts_with("creality"),
+            nebula: id.starts_with("creality-nebula"),
             klipper_path: if id.starts_with("creality") { "/usr/share/klipper".into() } else { String::new() },
             reason,
         };
@@ -57,6 +62,12 @@ impl Profile {
             if board.starts_with("CR4CU220812S1") && ver.starts_with("1.3.") {
                 return mk("creality-k1/1.3.3", format!("/etc/ota_info: {board} {ver}"));
             }
+            if matches!(board.as_str(), "F005" | "F003" | "NEBULA") && ver.starts_with("1.1.") {
+                return mk("creality-nebula/1.1.0", format!("/etc/ota_info: {board} {ver}"));
+            }
+        }
+        if cfg_text.contains("[prtouch_v2]") && (cfg_text.contains("[z_compensate]") || cfg_text.contains("[bltouch]")) {
+            return mk("creality-nebula/1.1.0", "printer.cfg has [prtouch_v2] with [z_compensate] or [bltouch]".into());
         }
         if cfg_text.contains("[prtouch_v2]") {
             return mk("creality-k1/1.3.3", "printer.cfg has [prtouch_v2]".into());
@@ -74,6 +85,9 @@ pub struct CustomMacro {
     pub bed_temp: Option<f64>,
     pub leveling_calibration: i64,
     pub qmode_flag: i64,
+    /// the Nebula line's custom_macro: temp_diff and calibration_zoffset_flags
+    pub temp_diff: f64,
+    pub calibration_zoffset_flags: i64,
 }
 
 impl CustomMacro {
@@ -127,6 +141,13 @@ pub struct Creality {
 }
 
 impl Printer {
+    /// Creality's K1 line hands G28's Z, each probe and the travel between mesh points to prtouch
+    /// (homing.py and probe.py of firmware 1.3.3.46); the Nebula Pad line does not, though its
+    /// printer.cfg has a [prtouch_v2] too.
+    pub fn prtouch_handover(&self) -> bool {
+        self.profile.creality && !self.profile.nebula && self.cfg.has_section("prtouch_v2")
+    }
+
     // ---- errors
 
     /// An error text: Creality's JSON object in this profile, the upstream text otherwise.
@@ -341,9 +362,14 @@ impl Printer {
             bed_temp: None,
             leveling_calibration: 0,
             qmode_flag: 0,
+            temp_diff: 0.,
+            calibration_zoffset_flags: 0,
         };
         let _ = self.cfg.get_bool(sec, "nozzle_clear", Some(true))?;
         let _ = self.cfg.get_i64(sec, "calibration", Some(0))?;
+        if self.profile.nebula {
+            return self.load_custom_macro_nebula(sec, cm);
+        }
         self.cr.custom_macro = Some(cm);
         self.register_command("CX_PRINT_LEVELING_CALIBRATION", |p, _| p.run_script("CHECK_BED_MESH AUTO_G29=1"), false,
             Some("Start Print function,three parameter:EXTRUDER_TEMP(180-300),BED_TEMP(0-100),CALIBRATION(0 or 1)"))?;
@@ -370,8 +396,37 @@ impl Printer {
         Ok(())
     }
 
+    /// The Nebula line's custom_macro.py (firmware 1.1.0.12 of the KE): three commands.
+    fn load_custom_macro_nebula(&mut self, sec: &str, mut cm: CustomMacro) -> PResult<()> {
+        cm.temp_diff = self.cfg.get_f64(sec, "temp_diff", Some(70.))?;
+        cm.calibration_zoffset_flags = self.cfg.get_i64(sec, "calibration_zoffset_flags", Some(0))?;
+        self.cr.custom_macro = Some(cm);
+        self.register_command(
+            "CX_PRINT_LEVELING_CALIBRATION",
+            cmd_cx_print_leveling_calibration_nebula,
+            false,
+            Some("Start Print function,three parameter:EXTRUDER_TEMP(180-300),BED_TEMP(30-100),CALIBRATION(0 or 1)"),
+        )?;
+        self.register_command("CX_CLEAN_CALIBRATION_FLAGS", |p, _| {
+            if let Some(c) = p.cr.custom_macro.as_mut() {
+                c.leveling_calibration = 0;
+            }
+            Ok(())
+        }, false, Some("Clean calibration flags"))?;
+        self.register_command("CX_PRINT_DRAW_ONE_LINE", cmd_cx_print_draw_one_line_nebula, false, Some("Draw one line before printing"))?;
+        Ok(())
+    }
+
     pub fn custom_macro_status(&self) -> Option<Value> {
         let c = self.cr.custom_macro.as_ref()?;
+        if self.profile.nebula {
+            return Some(dict(vec![
+                ("leveling_calibration", Value::Int(c.leveling_calibration)),
+                ("default_extruder_temp", Value::Float(c.default_extruder_temp)),
+                ("default_bed_temp", Value::Float(c.default_bed_temp)),
+                ("g28_ext_temp", Value::Float(c.g28_ext_temp)),
+            ]));
+        }
         Some(dict(vec![
             ("leveling_calibration", Value::Int(c.leveling_calibration)),
             ("default_extruder_temp", Value::Float(c.default_extruder_temp)),
@@ -704,6 +759,109 @@ fn cmd_cx_print_draw_one_line(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
             "G1 Z2.0 F600.0",
             "M82",
             "G92 E0",
+            "G1 F12000",
+            "G21",
+        ] {
+            p.run_script(l)?;
+        }
+    }
+    Ok(())
+}
+
+/// CX_PRINT_LEVELING_CALIBRATION, the Nebula line's: home, then (unless calibration_zoffset_flags)
+/// nozzle cleaning and the automatic Z offset through z_compensate, then a mesh, saved.
+fn cmd_cx_print_leveling_calibration_nebula(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let (def_e, def_b, diff, flags) = {
+        let c = p.cr.custom_macro.as_ref().unwrap();
+        (c.default_extruder_temp, c.default_bed_temp, c.temp_diff, c.calibration_zoffset_flags)
+    };
+    let mut et = g.get_float_lim(p, "EXTRUDER_TEMP", Some(def_e), Some(180.), Some(320.), None, None)?;
+    if et < 220. {
+        et = 220.;
+    }
+    let g28 = (et - diff).min(200.);
+    // the probe object: prtouch_v2, else prtouch
+    if !p.cfg.has_section("prtouch_v2") && p.prtouch.is_none() {
+        return Err(p.cx("key122", "Unknown config object 'prtouch'", &["prtouch"], None));
+    }
+    let bt = g.get_float_lim(p, "BED_TEMP", Some(def_b), Some(30.), Some(130.), None, None)?;
+    let lc = g.get_int_lim(p, "LEVELING_CALIBRATION", Some(1), Some(0), Some(1))?;
+    {
+        let c = p.cr.custom_macro.as_mut().unwrap();
+        c.extruder_temp = Some(et);
+        c.g28_ext_temp = g28;
+        c.bed_temp = Some(bt);
+        c.leveling_calibration = lc;
+    }
+    p.run_script("G28")?;
+    if flags == 0 {
+        p.run_script(&format!("M104 S{}", g28 as i64))?;
+        p.run_script(&format!("M140 S{}", bt as i64))?;
+        p.run_script(&format!(
+            "CRTENSE_NOZZLE_CLEAR HOT_START_TEMP={} HOT_RUB_TEMP={} BED_ADDTEMP={}",
+            g28 as i64,
+            (et - 20.) as i64,
+            bt as i64
+        ))?;
+    }
+    if lc == 1 {
+        if flags == 0 {
+            for l in ["Z_OFFSET_CALIBRATION", "M104S0", "M107", "G28 Z"] {
+                p.run_script(l)?;
+            }
+        } else {
+            p.run_script("M104S0")?;
+            p.run_script("M107")?;
+            p.run_script(&format!("M190 S{}", bt as i64))?;
+        }
+        p.run_script("BED_MESH_CALIBRATE")?;
+        p.run_script("CXSAVE_CONFIG")?;
+    }
+    Ok(())
+}
+
+/// CX_PRINT_DRAW_ONE_LINE, the Nebula line's. Before any CX_PRINT_LEVELING_CALIBRATION stock formats
+/// None (an internal error); the configured defaults are used instead, as on the K1 line.
+fn cmd_cx_print_draw_one_line_nebula(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
+    for l in ["G92 E0", "G1 X10 Y10 Z2 F6000", "G1 Z0.2 F300"] {
+        p.run_script(l)?;
+    }
+    let flag = p.cr.can_break_flag;
+    p.respond_info(&format!("can_break_flag = {flag}"), true);
+    let (et, bt) = p.cr.custom_macro.as_ref().unwrap().print_temps();
+    p.run_script(&format!("M104 S{}", et as i64))?;
+    p.run_script(&format!("M140 S{}", bt as i64))?;
+    let h = p.heater_index("extruder")?;
+    p.set_temperature(h, et, true)?;
+    let flag = p.cr.can_break_flag;
+    p.respond_info(&format!("can_break_flag = {flag}"), true);
+    while p.cr.can_break_flag == 1 {
+        p.pause(HOST_HZ);
+    }
+    let flag = p.cr.can_break_flag;
+    p.respond_info(&format!("can_break_flag = {flag}"), true);
+    if p.cr.can_break_flag == 3 {
+        p.cr.can_break_flag = 0;
+        p.respond_info("can_break_flag is 3", true);
+        for l in [
+            "G21",
+            "G92 E0",
+            "G1 F2400 E-0.5",
+            "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=5",
+            "M204 S12000",
+            "G21",
+            "SET_VELOCITY_LIMIT ACCEL_TO_DECEL=6000",
+            "SET_PRESSURE_ADVANCE ADVANCE=0.04",
+            "SET_PRESSURE_ADVANCE SMOOTH_TIME=0.04",
+            "M220 S100",
+            "M221 S100",
+            "G1 Z2.0 F1200",
+            "G1 X0.1 Y20 Z0.3 F6000.0",
+            "G1 X0.1 Y180.0 Z0.3 F3000.0 E15",
+            "G1 X0.4 Y180.0 Z0.3 F3000.0",
+            "G1 X0.4 Y20 Z0.3 F3000.0 E30",
+            "G92 E0",
+            "G1 Z2.0 F1200",
             "G1 F12000",
             "G21",
         ] {

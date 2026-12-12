@@ -655,7 +655,7 @@ impl Printer {
             self.register_command("SET_POSITION", cmd_set_position, true, Some("SET_POSITION information on the current location of the toolhead"))?;
         }
         // homing: rails with endstops of their own (sensorless and probe homing come in stage 2)
-        if self.rails.len() == 3 && (self.rails.iter().all(|r| !r.endstops.is_empty()) || self.cfg.has_section("prtouch_v2")) {
+        if self.rails.len() == 3 && (self.rails.iter().all(|r| !r.endstops.is_empty()) || self.prtouch_handover()) {
             self.register_command("G28", crate::homing::cmd_g28, false, None)?;
         }
         // toolhead
@@ -1308,7 +1308,7 @@ pub fn cmd_m140_m190(p: &mut Printer, g: &mut GCmd, wait: bool) -> PResult<()> {
     p.note_temperature_command(&line);
     let mut temp = g.get_float(p, "S", Some(0.))?;
     let h = p.heater_index("heater_bed")?;
-    if p.profile.creality && temp > p.heaters[h].max_temp - 15. {
+    if p.profile.creality && !p.profile.nebula && temp > p.heaters[h].max_temp - 15. {
         temp = p.heaters[h].max_temp - 15.;
     }
     p.set_temperature(h, temp, wait)

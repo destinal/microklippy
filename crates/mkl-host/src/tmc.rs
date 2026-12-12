@@ -50,6 +50,8 @@ pub struct TmcDriver {
     pub checking: bool,
     pub drv_status: Option<u32>,
     pub phase_offset: Option<i64>,
+    /// stepper.mcu_to_commanded_position(mcu_phase_offset), as of the last sync
+    pub phase_offset_position: Option<f64>,
     pub step_both_edge: bool,
 }
 
@@ -95,6 +97,15 @@ fn calc_current(sense: f64, run: f64, hold: f64) -> (bool, i64, i64) {
 impl Printer {
     /// [tmc2209 STEPPER]
     pub fn load_tmc2209(&mut self, sec: &str) -> PResult<()> {
+        self.load_tmc_uart_driver(sec, true)
+    }
+
+    /// [tmc2208 STEPPER]: Klipper's tmc2208.py, the TMC2209 without StallGuard (no SGTHRS).
+    pub fn load_tmc2208(&mut self, sec: &str) -> PResult<()> {
+        self.load_tmc_uart_driver(sec, false)
+    }
+
+    fn load_tmc_uart_driver(&mut self, sec: &str, is_2209: bool) -> PResult<()> {
         let stepper_name = sec.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
         if !self.cfg.has_section(&stepper_name) {
             return Err(format!("Could not find config section '[{stepper_name}]' required by tmc driver"));
@@ -142,7 +153,10 @@ impl Printer {
         };
         let mut f = Fields::default();
         f.set_field("pdn_disable", 1);
-        f.set_field("senddelay", 2);
+        // tmc2209.py adds SLAVECONF's senddelay; tmc2208.py has none
+        if is_2209 {
+            f.set_field("senddelay", 2);
+        }
         let diag_pin = self.cfg.get(sec, "diag_pin").map(|s| s.to_string());
         // TMCCurrentHelper
         let run = self.cfg.get_f64(sec, "run_current", None)?;
@@ -209,6 +223,9 @@ impl Printer {
             ("pwm_lim", 12),
             ("sgthrs", 0),
         ] {
+            if field == "sgthrs" && !is_2209 {
+                continue;
+            }
             let opt = format!("driver_{field}");
             let maxval = Fields::max_value(field) as i64;
             let v = if maxval == 1 {
@@ -241,6 +258,7 @@ impl Printer {
             checking: false,
             drv_status: None,
             phase_offset: None,
+            phase_offset_position: None,
             step_both_edge: false,
         });
         let short = sec.split_whitespace().last().unwrap_or("").to_string();
@@ -290,6 +308,44 @@ impl Printer {
         let r = self.query(mcu, data, "tmcuart_response", Some(oid as i64), q, min_clock, 0);
         self.tmc.uarts[u].busy = false;
         Ok(r?.bytes("read").to_vec())
+    }
+
+    /// stepper:sync_mcu_position's handler (TMCCommandHelper._handle_sync_mcu_pos): the driver's
+    /// microstep counter against the stepper's position on its board gives the phase offset.
+    pub fn tmc_sync_mcu_pos(&mut self, s: usize) -> PResult<()> {
+        let name = self.steppers[s].name.clone();
+        let Some(d) = self.tmc.drivers.iter().position(|x| x.stepper_name == name) else {
+            return Ok(());
+        };
+        let reg = match self.tmc_reg_read(d, "MSCNT") {
+            Ok(v) => v,
+            Err(e) => {
+                crate::klog!("Unable to obtain tmc {name} phase");
+                self.tmc.drivers[d].phase_offset = None;
+                self.tmc.drivers[d].phase_offset_position = None;
+                if self.motors_on.contains(&s) {
+                    return Err(e);
+                }
+                return Ok(());
+            }
+        };
+        let mut driver_phase = self.tmc.drivers[d].fields.get_field("mscnt", Some(reg));
+        if !self.steppers[s].invert_dir {
+            driver_phase = 1023 - driver_phase;
+        }
+        let phases = (256 >> self.tmc.drivers[d].fields.get_field("mres", None)) * 4;
+        let phase = ((driver_phase as f64) / 1024. * phases as f64 + 0.5) as i64 % phases;
+        let st = self.stepper_state(s, 0);
+        let moff = (phase - st.mcu_pos).rem_euclid(phases);
+        if let Some(old) = self.tmc.drivers[d].phase_offset {
+            if old != moff {
+                crate::klog!("Stepper {name} phase change (was {old} now {moff})");
+            }
+        }
+        let pos = crate::toolhead::pos_mm(st.commanded_pos) + (moff - st.mcu_pos) as f64 * self.steppers[s].step_dist();
+        self.tmc.drivers[d].phase_offset = Some(moff);
+        self.tmc.drivers[d].phase_offset_position = Some(pos);
+        Ok(())
     }
 
     fn tmc_reg_read(&mut self, d: usize, reg: &str) -> PResult<u32> {
@@ -594,7 +650,7 @@ impl Printer {
         };
         Some(Value::dict(vec![
             ("mcu_phase_offset", x.phase_offset.map(Value::Int).unwrap_or(Value::None)),
-            ("phase_offset_position", Value::None),
+            ("phase_offset_position", x.phase_offset_position.map(Value::Float).unwrap_or(Value::None)),
             ("run_current", Value::Float(run)),
             ("hold_current", Value::Float(hold)),
             ("drv_status", drv),

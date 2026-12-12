@@ -162,7 +162,7 @@ impl Printer {
             // until stage 3 ports them: the state of a printer that has not probed (as stock
             // Klippy reports it then)
             "probe" if self.probe.is_some() => return self.probe_status(),
-            "probe" if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") => {
+            "probe" if (self.prtouch_handover() || self.cfg.has_section("probe") || self.cfg.has_section("bltouch")) => {
                 return Some(dict(vec![
                     ("last_query", Value::Bool(false)),
                     ("last_z_result", Value::Float(0.)),
@@ -170,7 +170,7 @@ impl Printer {
                 ]))
             }
             "manual_probe" if self.manual_probe.is_some() => return self.manual_probe_status(),
-            "manual_probe" if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") => {
+            "manual_probe" if (self.prtouch_handover() || self.cfg.has_section("probe") || self.cfg.has_section("bltouch")) => {
                 return Some(dict(vec![
                     ("is_active", Value::Bool(false)),
                     ("z_position", Value::None),
@@ -218,7 +218,7 @@ impl Printer {
             }
             return Some(dict(items));
         }
-        if name.starts_with("tmc2209 ") {
+        if name.starts_with("tmc2209 ") || name.starts_with("tmc2208 ") {
             return self.tmc_status(name);
         }
         if name.starts_with("gcode_macro ") {
@@ -249,7 +249,7 @@ impl Printer {
         for n in ["gcode_move", "toolhead", "motion_report", "system_stats", "query_endstops"] {
             v.push(n.into());
         }
-        if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") {
+        if (self.prtouch_handover() || self.cfg.has_section("probe") || self.cfg.has_section("bltouch")) {
             v.push("probe".into());
             v.push("manual_probe".into());
         }
