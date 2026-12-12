@@ -200,7 +200,25 @@ pub fn cmd_set_kinematic_position(p: &mut Printer, g: &mut GCmd) -> PResult<()> 
     for (i, a) in ["X", "Y", "Z"].iter().enumerate() {
         pos[i] = mm64_to_pos(g.get_float(p, a, Some(pos_mm(cur[i])))?);
     }
-    p.set_position(pos, &[0, 1, 2]);
+    // SET_HOMED (default all three) and CLEAR_HOMED (or its alias CLEAR): mainline v0.14; Klipper
+    // v0.11 marks all three homed, as the default does
+    let set_homed = g.get(p, "SET_HOMED", Some("xyz"))?.to_lowercase();
+    let clear_homed = match g.get_raw("CLEAR_HOMED") {
+        Some(v) => v.to_lowercase(),
+        None => g.get(p, "CLEAR", Some(""))?.to_lowercase(),
+    };
+    let axes = |s: &str| -> Vec<usize> { (0..3).filter(|&i| s.contains(["x", "y", "z"][i])).collect() };
+    crate::klog!(
+        "SET_KINEMATIC_POSITION pos={:.3},{:.3},{:.3} set_homed={set_homed} clear_homed={clear_homed}",
+        pos_mm(pos[0]),
+        pos_mm(pos[1]),
+        pos_mm(pos[2])
+    );
+    p.set_position(pos, &axes(&set_homed));
+    // kinematics.clear_homing_state()
+    for a in axes(&clear_homed) {
+        p.th.limits[a] = (1.0, -1.0);
+    }
     p.gm_reset_after_homing();
     Ok(())
 }
