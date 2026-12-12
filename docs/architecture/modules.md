@@ -559,6 +559,32 @@ Elsewhere:
 |---|---|---|---|
 | BLTouch / CR-Touch | Creality's copy of bltouch.py (2021) | mainline's (v0.14) with Creality's four differences as switches: z_offset ≥ 0, a failed sensor wait is an error, the deploy check (key194) on every move on the sensor, JSON texts | the core follows mainline (owner, 2026-12-11) |
 
+### 3.6 Core modules on mainline v0.14
+
+The core follows mainline Klipper v0.14, with each vendor's differences as
+profile switches in the module they change (3.2). Done that way so far:
+
+- `probe` and `manual_probe` (probe sessions, `ProbeResult`, `[probe]`,
+  homing Z by probing on the mainline profile); the Creality profiles keep
+  Klipper v0.11's texts, figures, status and Z homing, and Creality's own
+  changes, as listed at the top of `probe.rs`;
+- `bed_mesh` (its probe manager, zero reference, adaptive meshes, the
+  `bed_mesh/dump_mesh` endpoint); the Creality profiles keep v0.11's default
+  profile at connect, `profile_name`, `relative_reference_index`,
+  `BED_MESH_CALIBRATE` parameters and arithmetic, and Creality's commands
+  and endpoints, as listed at the top of `bed_mesh.rs`;
+- `bltouch` (Creality's four differences as switches).
+
+Still to do: `resonance_tester` and `shaper_calibrate` are the port of
+Creality's 1.3.3.46 files (Klipper v0.11 with Creality's changes). On the
+mainline profile Creality's additions are off (the Y-to-X copy,
+`CXSAVE_CONFIG`, `UPDATE_INPUT_SHAPER`), but the fit itself is still
+v0.11's: v0.14 changed the low-frequency noise handling, the damping ratios
+tried, the square corner velocity in the smoothing and the way data sets
+combine, so a mainline printer's recommended shaper can differ from Klipper
+v0.14's. It is to be rebased the same way, with v0.11's fit behind the
+Creality profiles.
+
 ## 4. Closed vendor modules: the clean-room process
 
 Most vendor modules are readable Python under the GPL: they are ported like
