@@ -12,6 +12,9 @@
 // default) the samples go through shared memory to the firmware's own PSD
 // program, /usr/bin/calc_psd, as stock does. Where that program is missing
 // (a desktop, another printer) the PSD is computed here (shaper_calibrate.rs).
+// On the mainline profile, the Y-to-X copy, CXSAVE_CONFIG, UPDATE_INPUT_SHAPER and
+// using the result at once are off; the fit itself is still v0.11's (not yet
+// rebased onto v0.14's shaper_calibrate.py).
 
 use crate::adxl345::QueryHelper;
 use crate::gcode::GCmd;
@@ -217,7 +220,11 @@ impl Printer {
     // ---- the input shaper's switches (input_shaper.py)
 
     /// [input_shaper]'s commands beyond SET_INPUT_SHAPER (registered with the core's).
+    /// Creality's: on the Creality profiles only.
     pub fn register_input_shaper_extras(&mut self) -> PResult<()> {
+        if !self.profile.creality {
+            return Ok(());
+        }
         self.register_command(
             "UPDATE_INPUT_SHAPER",
             |p, _| {
@@ -847,7 +854,7 @@ fn cmd_shaper_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         Some(a) => {
             let a = a.to_lowercase();
             // the K1 line's resonance_tester copies a Y result to X; the Nebula line's does not
-            if a == "y" && !p.profile.nebula {
+            if a == "y" && p.profile.creality && !p.profile.nebula {
                 copy_y_to_x = true;
             }
             vec![TestAxis::axis(&a)]
@@ -906,12 +913,15 @@ fn cmd_shaper_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         }
         p.respond_info(&format!("Shaper calibration data written to {csv_name} file"), true);
     }
-    p.run_script("CXSAVE_CONFIG")?;
-    let _ = std::process::Command::new("sync").status();
-    if p.shapers.is_none() {
-        p.reload_input_shaper()?;
-        p.run_script("UPDATE_INPUT_SHAPER")?;
-        p.enable_shaping();
+    // Creality's: the result saved at once and put to use (mainline leaves both to SAVE_CONFIG)
+    if p.profile.creality {
+        p.run_script("CXSAVE_CONFIG")?;
+        let _ = std::process::Command::new("sync").status();
+        if p.shapers.is_none() {
+            p.reload_input_shaper()?;
+            p.run_script("UPDATE_INPUT_SHAPER")?;
+            p.enable_shaping();
+        }
     }
     p.respond_info(
         "The SAVE_CONFIG command will update the printer config file\nwith these parameters and restart the printer.",
