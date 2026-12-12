@@ -522,6 +522,42 @@ Elsewhere:
 | `psm_samples` after a calibration | may be left in `/dev/shm` | deleted; its size always fits every sample (stock's can be 4 bytes short and lose the last sample) | |
 | the calibration's child-process messages ("current nice", "process id") | printed by the child, never reach a client | not sent | |
 
+### 3.5 Differences from stock (`creality-nebula`, the Ender-3 V3 KE pilot)
+
+The Nebula Pad line (firmware 1.1.0.x; the KE on 1.1.0.12) runs the K1's
+patch set with its own differences, which the `creality-nebula` profile
+switches: no prtouch hand-over in homing and probing (the CR-Touch homes Z
+and probes the mesh), the KE's `custom_macro`, layer keys and heater
+corrections. The rows below are the deliberate differences from Creality's
+Klippy on the KE; the K1 rows above that are not about prtouch apply too.
+
+prtouch_v2 (the nozzle strain gauge) and z_compensate (the automatic Z
+offset and nozzle clean), ported clean-room from a specification of the
+compiled modules and the bench (decided by the owner, 2026-12-12). Every
+error of theirs still shuts Klipper down, as on stock: Creality's screen
+expects that flow.
+
+| what | stock | microklippy | why |
+|---|---|---|---|
+| a gauge that never triggers | each touch travels `g29_down_min_z` (25 mm) whatever the height, waits out 35 s, then key523 | a touch goes no lower than `[stepper_z] position_min` (-5 on the KE); then the same key523 | stock bug (K5): a 20 mm and deeper dive into the bed on a real printer |
+| the safety lift before an error | waits for step records the buffer already holds and stops at once: no lift; with empty buffers it lifts for 20 s and Klipper is told the old height | lifts `g29_down_min_z` (no higher than `position_max`, only with Z homed) and waits for the move's end; Klipper is told the new height | stock bug (K4, Z5) |
+| a failed nozzle clean or Z-offset calibration | leaves the bed mesh off (and the clean's speed limits lowered) | both put back before the error | stock bug (Z1) |
+| the error text | "Shutdown due to " added again on each error of the same kind in one Klippy process | added once | stock bug (K2) |
+| Z-offset calibration points | four built, the first two probed | all four probed; the offset is their mean less `tri_expand_mm` | stock bug (Z2) |
+| key401 | shared by CAL_DATA_ERROR and Z_OFFSET_CALIBRATION | kept: CAL_DATA_ERROR is never raised, so key401 always means a bad Z offset; the screen shows any code as "key:N" | as stock (owner: distinct codes only if needed) |
+| `TEST_PRTH` ("For Debug Cmd") | key529 and a shutdown, after up to 20 s of Z moving up unseen | a line saying it has no function here | stock bug (K3) |
+| `SAFE_MOVE_Z STA=1` | an internal error (key60) and a shutdown | stock's steps up to that point, then a plain G-code error | stock bug (K6); what stock meant next is not known |
+| `CHECK_BED_MESH` | always key533 and a shutdown: it also compares a `[prtouch default] version` the KE never writes | passes when the four corners agree with the mesh; key533 and a shutdown only when they do not | stock bug (K7) |
+| `START_STEP_PRTOUCH`, `SAFE_DOWN_Z` | move Z on the board without telling Klipper | the same moves, then Z is unhomed | stock bug (K9), as the K1's B6 |
+| `manual_get_pres` (re-reading lost pressure records) | sent to the step object | sent to the pressure object | stock slip (K11), as the K1's B5 |
+| waiting for a touch that ran out of travel | until the timeout | ends when the step side reports its travel done | follows from the floor above |
+
+Elsewhere:
+
+| what | stock | microklippy | why |
+|---|---|---|---|
+| BLTouch / CR-Touch | Creality's copy of bltouch.py (2021) | mainline's (v0.14) with Creality's four differences as switches: z_offset ≥ 0, a failed sensor wait is an error, the deploy check (key194) on every move on the sensor, JSON texts | the core follows mainline (owner, 2026-12-11) |
+
 ## 4. Closed vendor modules: the clean-room process
 
 Most vendor modules are readable Python under the GPL: they are ported like

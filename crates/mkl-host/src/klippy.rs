@@ -196,6 +196,16 @@ impl Printer {
 
     /// klippy.py's invoke_shutdown().
     pub fn invoke_shutdown(&mut self, msg: &str) {
+        self.invoke_shutdown_echo(msg, true);
+    }
+
+    /// invoke_shutdown() from inside a command that then fails with the same text (prtouch's
+    /// errors on the Nebula line): its "!!" line comes from the command's error alone, as on stock.
+    pub fn invoke_shutdown_quiet(&mut self, msg: &str) {
+        self.invoke_shutdown_echo(msg, false);
+    }
+
+    fn invoke_shutdown_echo(&mut self, msg: &str, echo: bool) {
         if self.kx.state == State::Shutdown {
             return;
         }
@@ -229,7 +239,9 @@ impl Printer {
             self.heaters[h].target = 0.;
         }
         self.respond_info(&format!("Klipper state: {}", "Shutdown"), false);
-        self.gcode_respond_raw(&format!("!! {}", result.lines().next().unwrap_or("")));
+        if echo {
+            self.gcode_respond_raw(&format!("!! {}", result.lines().next().unwrap_or("")));
+        }
     }
 
     pub fn request_exit(&mut self, r: ExitReason) {

@@ -25,6 +25,13 @@ use mkl_motion::trapq::mm64_to_pos;
 use mkl_proto::dict::Msg;
 use mkl_time::{secs, HOST_HZ};
 
+// the Nebula Pad line's build of the module, and z_compensate that drives it there
+#[path = "prtouch_ke.rs"]
+mod ke;
+#[path = "z_compensate.rs"]
+mod zc;
+pub use zc::ZCompensate;
+
 const MAX_BUF_LEN: usize = 32;
 const PR_VERSION: i64 = 307;
 
@@ -189,6 +196,8 @@ pub struct PrCfg {
 pub struct Prtouch {
     pub section: String,
     pub c: PrCfg,
+    /// the Nebula Pad line's build (pr_version 307, prtouch_ke.rs)
+    pub ke: bool,
     /// speeds (tri_z_down_spd); TRIG_BED_TEST changes element 0 for a while
     tri_z_down_spd: Vec<f64>,
     step_mcu: usize,
@@ -444,6 +453,7 @@ impl Printer {
             section: sec.to_string(),
             tri_z_down_spd: speeds,
             c,
+            ke: false,
             step_mcu,
             step_oid,
             step_q,
@@ -1121,6 +1131,7 @@ impl Printer {
             lftr_k1: p.c.cal_lftr_k1,
             acq_ms: p.c.tri_acq_ms as f64,
             max_buf_len: MAX_BUF_LEN,
+            despike: false,
         };
         let mut out_mms = Vec::new();
         let mut cal_z = Vec::new();

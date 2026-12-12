@@ -168,6 +168,12 @@ impl Printer {
             }
             "query_endstops" => return Some(dict(vec![("last_query", dict(vec![]))])),
             "custom_macro" => return self.custom_macro_status(),
+            "z_compensate" if self.z_compensate.is_some() => {
+                let n = self.z_compensate_status().unwrap_or(0);
+                return Some(dict(vec![("auto_alignment_status", Value::Int(n))]));
+            }
+            // the Nebula build has no get_status: an empty object
+            "prtouch_v2" if self.prtouch.as_ref().is_some_and(|p| p.ke) => return Some(dict(vec![])),
             // until stage 3 ports them: the state of a printer that has not probed (as stock
             // Klippy reports it then)
             "probe" if self.probe.is_some() => return self.probe_status(),
@@ -253,6 +259,12 @@ impl Printer {
         }
         if self.cr.custom_macro.is_some() {
             v.push("custom_macro".into());
+        }
+        if self.prtouch.as_ref().is_some_and(|p| p.ke) {
+            v.push("prtouch_v2".into());
+        }
+        if self.z_compensate.is_some() {
+            v.push("z_compensate".into());
         }
         v.extend(self.objects_names());
         v.push("heaters".into());

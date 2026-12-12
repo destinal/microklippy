@@ -371,6 +371,8 @@ pub struct Printer {
     pub lent: Option<crate::lending::LentState>,
     pub probe: Option<crate::probe::Probe>,
     pub prtouch: Option<crate::prtouch::Prtouch>,
+    /// [z_compensate] (the Nebula Pad line's automatic Z offset and nozzle clean)
+    pub z_compensate: Option<crate::prtouch::ZCompensate>,
     pub bltouch: Option<crate::bltouch::BlTouch>,
     /// The motors that are on (the motion core's stepper indices), from its reports.
     pub motors_on: std::collections::BTreeSet<usize>,
@@ -474,6 +476,7 @@ impl Printer {
             lent: None,
             probe: None,
             prtouch: None,
+            z_compensate: None,
             bltouch: None,
             motors_on: std::collections::BTreeSet::new(),
             bed_mesh: None,
@@ -1150,6 +1153,8 @@ impl Printer {
             }
             ("homing_override", false) => self.load_homing_override(name)?,
             ("prtouch_v2", false) if self.prtouch_handover() => self.load_prtouch(name)?,
+            ("prtouch_v2", false) if self.profile.nebula => self.load_prtouch_ke(name)?,
+            ("z_compensate", false) if self.profile.nebula && self.prtouch.is_some() => self.load_z_compensate(name)?,
             ("bltouch", false) => self.load_bltouch(name)?,
             // [prtouch default]: the saved version prtouch's check_bed_mesh compares (get_prefix_sections)
             ("prtouch", true) if self.prtouch_handover() => {
