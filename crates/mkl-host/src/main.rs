@@ -284,9 +284,10 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         start_reason: start_reason.to_string(),
         software_version: format!("microklippy-{} ({})", env!("CARGO_PKG_VERSION"), p.profile.id),
         cpu_info: cpu_info(),
-        python_path: args.python_path.clone().unwrap_or_else(|| {
-            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
-        }),
+        python_path: args
+            .python_path
+            .clone()
+            .unwrap_or_else(|| std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()),
     };
     p.echo_output = args.apiserver.is_none();
     p.allow_unported = args.allow_unported;

@@ -2023,7 +2023,13 @@ impl Printer {
                 .restart_cmds
                 .iter()
                 .chain(self.mcus[mcu].init_cmds.iter())
-                .map(|c| if bulk_adxl && c.starts_with("query_adxl345 ") { c.replace(" clock=0", "") } else { c.clone() })
+                .map(|c| {
+                    if bulk_adxl && c.starts_with("query_adxl345 ") {
+                        c.replace(" clock=0", "")
+                    } else {
+                        c.clone()
+                    }
+                })
                 .collect();
             for c in &cmds {
                 self.send_config_text(mcu, c)?;

@@ -14,7 +14,9 @@ impl Printer {
     pub fn load_respond(&mut self, sec: &str) -> PResult<()> {
         let default_type = self.cfg.get(sec, "default_type").unwrap_or("echo").to_string();
         let Some(&(_, prefix)) = RESPOND_TYPES.iter().find(|(k, _)| *k == default_type) else {
-            return Err(format!("Choice '{default_type}' for option 'default_type' in section '{sec}' is not a valid choice"));
+            return Err(format!(
+                "Choice '{default_type}' for option 'default_type' in section '{sec}' is not a valid choice"
+            ));
         };
         let prefix = self.cfg.get(sec, "default_prefix").unwrap_or(prefix).to_string();
         self.obj.respond_prefix = Some(prefix);
@@ -46,7 +48,9 @@ fn cmd_respond(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             prefix = pre.to_string();
             no_space = true;
         } else {
-            return Err(format!("RESPOND TYPE '{t}' is invalid. Must be one of 'echo', 'command', or 'error'"));
+            return Err(format!(
+                "RESPOND TYPE '{t}' is invalid. Must be one of 'echo', 'command', or 'error'"
+            ));
         }
     }
     let prefix = g.get(p, "PREFIX", Some(&prefix))?;

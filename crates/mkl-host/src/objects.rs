@@ -45,9 +45,15 @@ pub enum AdcOwner {
 pub enum SensorKind {
     Thermistor(Thermistor),
     /// temperature_mcu: temp = base + adc * slope (set once the MCU's type is known)
-    Mcu { slope: f64, base: f64, mcu: usize },
+    Mcu {
+        slope: f64,
+        base: f64,
+        mcu: usize,
+    },
     /// temperature_host: the host computer's own sensor, a file read each second (no ADC)
-    Host { path: String },
+    Host {
+        path: String,
+    },
 }
 
 impl SensorKind {
@@ -808,7 +814,9 @@ impl Printer {
     /// temperature_host's _sample_pi_temperature(): the file's millidegrees, checked against the
     /// sensor's limits (a reading outside them shuts the printer down), as a reading of the sensor.
     pub fn host_temp_timer(p: &mut Printer, i: usize, t: u64) -> u64 {
-        let SensorKind::Host { path } = &p.obj.sensors[i].kind else { return NEVER };
+        let SensorKind::Host { path } = &p.obj.sensors[i].kind else {
+            return NEVER;
+        };
         let temp = match std::fs::read_to_string(path).ok().and_then(|s| s.trim().parse::<f64>().ok()) {
             Some(v) => v / 1000.0,
             None => {
@@ -819,10 +827,14 @@ impl Printer {
         };
         let (min_t, max_t) = (p.obj.sensors[i].min_temp, p.obj.sensors[i].max_temp);
         if temp < min_t {
-            p.invoke_shutdown(&format!("HOST temperature {temp:.1} below minimum temperature of {min_t:.1}."));
+            p.invoke_shutdown(&format!(
+                "HOST temperature {temp:.1} below minimum temperature of {min_t:.1}."
+            ));
         }
         if temp > max_t {
-            p.invoke_shutdown(&format!("HOST temperature {temp:.1} above maximum temperature of {max_t:.1}."));
+            p.invoke_shutdown(&format!(
+                "HOST temperature {temp:.1} above maximum temperature of {max_t:.1}."
+            ));
         }
         p.adc_temperature(AdcOwner::Sensor(i), t, temp);
         t + HOST_REPORT_TIME

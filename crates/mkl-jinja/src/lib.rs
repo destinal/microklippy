@@ -189,12 +189,18 @@ mod tests {
     #[test]
     fn test_argument_without_parentheses() {
         // as in Mainsail's _TOOLHEAD_PARK_PAUSE_CANCEL
-        assert_eq!(run("{True if 'corexy' is in ['delta','polar'] else False}", vec![]).unwrap(), "False");
+        assert_eq!(
+            run("{True if 'corexy' is in ['delta','polar'] else False}", vec![]).unwrap(),
+            "False"
+        );
         assert_eq!(run("{'delta' is in ['delta','polar']}", vec![]).unwrap(), "True");
         assert_eq!(run("{9 is divisibleby 3}", vec![]).unwrap(), "True");
         assert_eq!(run("{% set x = 5 %}{x is divisibleby x}", vec![]).unwrap(), "True");
         assert_eq!(run("{1 if params.X is defined else 2}", vec![]).unwrap(), "2");
-        assert_eq!(run("{params.X is defined and 1 is in [1]}", vec![("X", "3")]).unwrap(), "True");
+        assert_eq!(
+            run("{params.X is defined and 1 is in [1]}", vec![("X", "3")]).unwrap(),
+            "True"
+        );
         assert_eq!(run("{[[3, 1]|max, 2]|min}", vec![]).unwrap(), "2");
     }
 
