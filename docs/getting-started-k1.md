@@ -206,9 +206,9 @@ What isn't covered:
 
 - **A real printer.** Nothing here has run on real hardware.
 - **Sections microklippy doesn't know.** If you added a section to
-  `printer.cfg` that microklippy hasn't ported (for example `[respond]` or
-  `[save_variables]`), it refuses to start and names the section in
-  `klippy.log`. Remove the section or switch back.
+  `printer.cfg` that microklippy hasn't ported (for example
+  `[firmware_retraction]` or `[gcode_button]`), it refuses to start and
+  names the section in `klippy.log`. Remove the section or switch back.
 - **Creality firmware updates.** Switch back with `./mkl-install.sh remove`
   before you update the firmware (below), and install again afterwards.
 - **The K1 Max** (see the table above).

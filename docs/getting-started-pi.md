@@ -48,52 +48,82 @@ Klippy's 35 MB at rest [measured in the emulator].
 microklippy ports Klipper's modules one by one. It refuses to start on a
 `printer.cfg` with a section it doesn't know, and `klippy.log` names the
 section, so trying is safe. Klipper itself is still there to switch back to.
+[compatibility.md](compatibility.md) has the full lists, and the G-code
+commands.
 
-**Supported** (from the code as of December 2026):
+**Supported** (from the code as of 2026-12-12):
 
 - **Kinematics:** cartesian and CoreXY. One extruder.
 - **Steppers:** `[stepper_x]`, `[stepper_y]`, `[stepper_z]`, `[extruder]`;
-  TMC2209 drivers over UART (`[tmc2209 ...]`), including sensorless homing
-  with `tmc2209_stepper_x:virtual_endstop`.
+  TMC2209 and TMC2208 drivers over UART (`[tmc2209 ...]`, `[tmc2208 ...]`),
+  and sensorless homing on the TMC2209 with
+  `tmc2209_stepper_x:virtual_endstop`.
 - **Boards:** one or more `[mcu]` sections on USB or UART serial (not CAN),
   and Klipper's Linux host MCU (`[mcu rpi]`). Klipper firmware v0.12 to v0.14
   on the boards.
-- **Homing:** end switches and sensorless homing, `[homing_override]`,
-  `[force_move]`.
+- **Homing:** end switches, sensorless homing, Z homing with the probe
+  (`probe:z_virtual_endstop`), `[homing_override]`, `[force_move]`.
+- **Probes and meshes:** `[probe]`, `[bltouch]` (Creality's CR-Touch too) and
+  `[bed_mesh]` (stored profiles, adaptive meshes), following Klipper v0.14:
+  `PROBE`, `PROBE_ACCURACY`, `PROBE_CALIBRATE`, `BED_MESH_CALIBRATE` and the
+  other `BED_MESH_` commands. There's no `[safe_z_home]` yet: to home Z with
+  the probe over the bed, use `[homing_override]` in its place (see "If you
+  have a probe" below).
 - **Heaters and sensors:** `[extruder]` and `[heater_bed]` with PID or
   watermark control, `[verify_heater]`, `PID_CALIBRATE`;
   `[temperature_sensor]` with Klipper's common thermistors (EPCOS 100K, ATC
   Semitec 104GT-2 and 104NT-4, Generic 3950, SliceEngineering 450, TDK
   NTCG104LH104JT1, NTC 100K MGB18), `temperature_mcu` and `temperature_host`;
   `[temperature_fan]`.
-- **Fans and pins:** `[fan]`, `[heater_fan]`, `[output_pin]`,
-  `[static_digital_output]`, `[multi_pin]`, `[duplicate_pin_override]`.
+- **Fans and pins:** `[fan]`, `[heater_fan]`, `[fan_generic]`,
+  `[output_pin]`, `[static_digital_output]`, `[multi_pin]`,
+  `[duplicate_pin_override]`.
 - **Motion:** Klipper's look-ahead and step generation, pressure advance,
   `[input_shaper]` (all shaper types), `[gcode_arcs]`; the accelerometer
   (`[adxl345]`) with `[resonance_tester]` and `SHAPER_CALIBRATE`.
 - **Printing:** `[virtual_sdcard]`, `[pause_resume]`, `[display_status]`,
   `[exclude_object]`, `[idle_timeout]`, `[filament_switch_sensor]`,
-  `[respond]`, `[gcode_macro]` and `[delayed_gcode]` (Jinja templates),
-  `SAVE_CONFIG`. Mainsail's own macros (`mainsail.cfg`) load as they are.
+  `[respond]`, `[save_variables]`, `[gcode_macro]` and `[delayed_gcode]`
+  (Jinja templates), `SAVE_CONFIG`. Mainsail's own macros (`mainsail.cfg`) load as they are.
 
 **Not supported yet:**
 
-- probes: `[probe]`, `[bltouch]`, `[smart_effector]`, eddy-current probes,
-  and so `[safe_z_home]`, `[bed_mesh]`, `[z_tilt]`, `[quad_gantry_level]` and
-  `[screws_tilt_adjust]` (a bed mesh works only with Creality's K1 probe so
-  far);
+- `[safe_z_home]`; other probes (`[smart_effector]`, eddy-current probes);
+  levelling with several Z motors or screws: `[z_tilt]`,
+  `[quad_gantry_level]`, `[screws_tilt_adjust]`, `[bed_screws]`;
 - more steppers: `[stepper_z1]`, `[extruder1]`, `[extruder_stepper]`,
   `[dual_carriage]`; delta and other kinematics;
-- TMC drivers other than the TMC2209 (TMC2208, TMC2130, TMC2240, TMC5160 ...);
+- TMC drivers on SPI (TMC2130, TMC2240, TMC5160 ...), and TMC `select_pins`;
 - boards on CAN bus (`canbus_uuid`);
 - `[heater_generic]`, PT100/PT1000 and thermocouple sensors, `[thermistor]`
   with your own coefficients;
 - displays and LEDs: `[display]`, `[neopixel]`, `[led]`; `[servo]`,
   `[controller_fan]`;
-- `[save_variables]`, `[firmware_retraction]`, `[skew_correction]`;
+- `[firmware_retraction]`, `[skew_correction]`;
+- `temperature_mcu` on chips other than STM32 and GD32F303 (the RP2040, SAMD,
+  LPC176x, AVR ...): it starts, but the temperature it reads is wrong;
 - add-ons written in Python that you copied into Klipper's `klippy/extras`
   folder (KAMP's Python parts, Shake&Tune, and the like): microklippy can't
   load Python modules. Add-ons made only of macros may work.
+
+**If you have a probe.** A `printer.cfg` that homes Z with the probe usually
+has a `[safe_z_home]` section, which microklippy refuses. Replace it with a
+`[homing_override]` that does the same: home X and Y, move the probe over
+the bed, then home Z. The one used in the probe test, for a 300 x 300 mm bed
+(change the X and Y to the middle of your bed, allowing for the probe's
+offset):
+
+    [homing_override]
+    axes: z
+    gcode:
+      G28 X Y
+      G90
+      G1 X175 Y150 F6000
+      G28 Z
+      G1 Z10 F600
+
+Keep a copy of the `[safe_z_home]` section: Klipper needs it back if you
+switch back.
 
 **What the test covered.** On the emulated Pi 3B: a CoreXY printer on one
 Octopus (Klipper v0.14 firmware), TMC2209 drivers with sensorless X and Y
@@ -104,6 +134,13 @@ Mainsail, a short print uploaded and started as Mainsail's Upload & Print
 does it, to "complete", Moonraker's update manager after a Moonraker restart,
 and switching back to Klipper. Heating ran faster than real (an emulator
 setting); long prints and the accelerometer were not part of it.
+
+A second printer, not following this guide, checked the probe: the same Pi
+and Octopus with a BLTouch homing Z through the `[homing_override]` above and
+a 5 x 5 `[bed_mesh]`. G28, `PROBE` and `BED_MESH_CALIBRATE` gave the same
+results, the same probe status and the same SAVE_CONFIG block as Klipper
+v0.14 on the same printer, and a print's first layer lay where Klipper's
+did.
 
 ## 1. Get the build
 
@@ -200,8 +237,8 @@ service `klipper-1`), give it: `sudo MKL_SERVICE=klipper-1 ./mkl-install.sh on`.
 
 If microklippy can't load your configuration, it stays in an error state and
 says why, in Mainsail and in `klippy.log`; for a section it doesn't know:
-`Section [bltouch] needs the module bltouch, which microklippy does not have
-yet`. Switch back (below), or remove that section if you don't need it.
+`Section [safe_z_home] needs the module safe_z_home, which microklippy does
+not have yet`. Switch back (below), or remove that section if you don't need it.
 
 ## Switching back to Klipper
 

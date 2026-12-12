@@ -1,7 +1,15 @@
 # Modules, vendor profiles and the stock software stack
 
-Status: design, 2026-12-11. Nothing here is built yet; porting starts after
-phase 2 (motion) passes.
+Status, 2026-12-12: partly built. The K1C pilot (`creality-k1`) and the
+Ender-3 V3 KE pilot (`creality-nebula`) run those printers in Klippy's place
+and passed their gates against stock, and the core follows mainline Klipper
+v0.14 for `probe`, `manual_probe`, `bed_mesh` and `bltouch` (3.6). They are
+built in the pilot's shape (1.11): one thread, plain functions on the
+printer state, modules compiled into `mkl-host`. Still design: the `Object`
+trait, the async executor and `ModuleDef` registry (1.2-1.8), the crate split
+of section 2 (`mkl-core`, `mkl-modules`, `mkl-profile`, the vendor crates,
+`mkl-api`), the other vendors' profiles, and WASM (5). What runs today, by
+printer and by config section, is in [compatibility.md](../compatibility.md).
 
 ## What this is for
 
