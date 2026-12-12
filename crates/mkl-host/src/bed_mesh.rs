@@ -3327,7 +3327,7 @@ fn cmd_bed_mesh_profile(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn params(x_count: i64, y_count: i64, pps: i64, algo: &str, max: f64) -> MeshParams {

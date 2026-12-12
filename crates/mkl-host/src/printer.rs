@@ -367,6 +367,7 @@ pub struct Printer {
     pub tmc: crate::tmc::Tmc,
     pub force_move_enabled: bool,
     pub homing_override: Option<crate::homing::HomingOverride>,
+    pub safe_z_home: Option<crate::safe_z_home::SafeZHome>,
     /// Steppers lent to a module (stepper-lending.md).
     pub lent: Option<crate::lending::LentState>,
     pub probe: Option<crate::probe::Probe>,
@@ -473,6 +474,7 @@ impl Printer {
             tmc: crate::tmc::Tmc::default(),
             force_move_enabled: false,
             homing_override: None,
+            safe_z_home: None,
             lent: None,
             probe: None,
             prtouch: None,
@@ -1156,6 +1158,7 @@ impl Printer {
                 self.force_move_enabled = on;
             }
             ("homing_override", false) => self.load_homing_override(name)?,
+            ("safe_z_home", false) => self.load_safe_z_home(name)?,
             ("prtouch_v2", false) if self.prtouch_handover() => self.load_prtouch(name)?,
             ("prtouch_v2", false) if self.profile.nebula => self.load_prtouch_ke(name)?,
             ("z_compensate", false) if self.profile.nebula && self.prtouch.is_some() => self.load_z_compensate(name)?,

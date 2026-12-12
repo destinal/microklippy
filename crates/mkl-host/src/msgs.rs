@@ -198,6 +198,7 @@ pub enum ToMotion {
     TrsyncStart {
         trsyncs: Vec<TrsyncSetup>,
         reason_host: u8,
+        reason_past_end: u8,
     },
     SetHomeEndTime {
         clock: u64,

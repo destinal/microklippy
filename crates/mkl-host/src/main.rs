@@ -36,6 +36,7 @@ mod prtouch;
 mod prtouch_cal;
 mod resonance;
 mod respond;
+mod safe_z_home;
 mod save_variables;
 mod shaper_calibrate;
 mod status;

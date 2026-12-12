@@ -23,8 +23,16 @@ const ENDSTOP_SAMPLE_COUNT: i64 = 4;
 const TRSYNC_SINGLE_MCU_TIMEOUT: f64 = 0.250;
 const TRSYNC_TIMEOUT: f64 = 0.025;
 const REASON_ENDSTOP_HIT: u8 = 1;
-const REASON_COMMS_TIMEOUT: u8 = 2;
-const REASON_HOST_REQUEST: u8 = 3;
+
+/// MCU_trsync's reasons other than an endstop hit: (host request, past end time, comms timeout).
+/// Klipper v0.13 renumbered them (the mainline profile); the Creality profiles keep v0.11's.
+fn trsync_reasons(creality: bool) -> (u8, u8, u8) {
+    if creality {
+        (3, 4, 2)
+    } else {
+        (2, 3, 4)
+    }
+}
 const DISABLE_STALL_TIME: u64 = ms(100);
 
 pub fn pos_mm(p: Pos) -> f64 {
@@ -410,8 +418,9 @@ impl Printer {
             let d = &m.dict;
             let mut cmds = vec![(
                 d.encode_text(&format!(
-                    "trsync_start oid={} report_clock={report_clock} report_ticks={report_ticks} expire_reason={REASON_COMMS_TIMEOUT}",
-                    tr.oid
+                    "trsync_start oid={} report_clock={report_clock} report_ticks={report_ticks} expire_reason={}",
+                    tr.oid,
+                    trsync_reasons(self.profile.creality).2
                 ))
                 .map_err(|e| e.to_string())?,
                 report_clock,
@@ -434,7 +443,8 @@ impl Printer {
         // the dispatch is set up before the first report can come
         self.motion(ToMotion::TrsyncStart {
             trsyncs: setups,
-            reason_host: REASON_HOST_REQUEST,
+            reason_host: trsync_reasons(self.profile.creality).0,
+            reason_past_end: trsync_reasons(self.profile.creality).1,
         });
         for (mcu_i, q, cmds) in sends {
             for (data, req) in cmds {
@@ -481,7 +491,10 @@ impl Printer {
             let (tm, toid, tq) = (self.trsyncs[ti].mcu, self.trsyncs[ti].oid, self.trsyncs[ti].queue);
             let data = self.mcus[tm]
                 .dict
-                .encode_text(&format!("trsync_trigger oid={toid} reason={REASON_HOST_REQUEST}"))
+                .encode_text(&format!(
+                    "trsync_trigger oid={toid} reason={}",
+                    trsync_reasons(self.profile.creality).0
+                ))
                 .map_err(|e| e.to_string())?;
             let p = self.query(tm, data, "trsync_state", Some(toid as i64), tq, 0, 0)?;
             for s in self.trsyncs[ti].steppers.clone() {
@@ -489,7 +502,7 @@ impl Printer {
             }
             res.push(p.int("trigger_reason") as u8);
         }
-        if res.contains(&REASON_COMMS_TIMEOUT) {
+        if res.contains(&trsync_reasons(self.profile.creality).2) {
             return Ok(None);
         }
         if res[0] != REASON_ENDSTOP_HIT {

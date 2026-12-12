@@ -59,8 +59,6 @@ Gaps found so far on the mainline profile (compatibility.md lists the rest):
 - `temperature_mcu`: the calibration figures of chips other than STM32 and
   the GD32F303 (RP2040, SAMD, LPC176x, AVR, ...). They get the STM32F1's
   now, so the reading is wrong; Klipper has their figures, or refuses.
-- `[safe_z_home]` (a probe-homing printer needs `[homing_override]`
-  meanwhile).
 - `QUERY_ENDSTOPS` and the `query_endstops/status` endpoint.
 - The toolhead on v0.14: `minimum_cruise_ratio` in its status and
   `SET_VELOCITY_LIMIT MINIMUM_CRUISE_RATIO=`, where it still shows v0.11's
@@ -68,6 +66,10 @@ Gaps found so far on the mainline profile (compatibility.md lists the rest):
 - `[include]` with wildcards, and paths taken from the including file's
   folder.
 - The input-shaper fit on v0.14's (modules.md 3.6).
+- Sensorless homing's TMC register writes around a homing move follow
+  Klipper v0.11's `tmc.py`; v0.14 writes a different set (seen on the Pi 3B +
+  Octopus). On that printer (TMC drivers and a BLTouch) the board's object
+  ids are also numbered in another order than Klipper's.
 
 ## 4. The ESP32-P4
 

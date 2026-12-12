@@ -118,8 +118,11 @@ impl Printer {
     }
 }
 
-/// G28 through homing_override when it covers the axes asked for.
+/// G28 through homing_override when it covers the axes asked for, or through safe_z_home.
 pub fn cmd_g28(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    if p.safe_z_home.is_some() {
+        return crate::safe_z_home::cmd_g28(p, g);
+    }
     let Some(ho) = &p.homing_override else {
         return p.real_g28(g);
     };

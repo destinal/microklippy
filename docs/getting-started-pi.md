@@ -62,13 +62,12 @@ commands.
   and Klipper's Linux host MCU (`[mcu rpi]`). Klipper firmware v0.12 to v0.14
   on the boards.
 - **Homing:** end switches, sensorless homing, Z homing with the probe
-  (`probe:z_virtual_endstop`), `[homing_override]`, `[force_move]`.
+  (`probe:z_virtual_endstop`), `[safe_z_home]`, `[homing_override]`,
+  `[force_move]`.
 - **Probes and meshes:** `[probe]`, `[bltouch]` (Creality's CR-Touch too) and
   `[bed_mesh]` (stored profiles, adaptive meshes), following Klipper v0.14:
   `PROBE`, `PROBE_ACCURACY`, `PROBE_CALIBRATE`, `BED_MESH_CALIBRATE` and the
-  other `BED_MESH_` commands. There's no `[safe_z_home]` yet: to home Z with
-  the probe over the bed, use `[homing_override]` in its place (see "If you
-  have a probe" below).
+  other `BED_MESH_` commands.
 - **Heaters and sensors:** `[extruder]` and `[heater_bed]` with PID or
   watermark control, `[verify_heater]`, `PID_CALIBRATE`;
   `[temperature_sensor]` with Klipper's common thermistors (EPCOS 100K, ATC
@@ -88,7 +87,7 @@ commands.
 
 **Not supported yet:**
 
-- `[safe_z_home]`; other probes (`[smart_effector]`, eddy-current probes);
+- other probes (`[smart_effector]`, eddy-current probes);
   levelling with several Z motors or screws: `[z_tilt]`,
   `[quad_gantry_level]`, `[screws_tilt_adjust]`, `[bed_screws]`;
 - more steppers: `[stepper_z1]`, `[extruder1]`, `[extruder_stepper]`,
@@ -107,11 +106,21 @@ commands.
   load Python modules. Add-ons made only of macros may work.
 
 **If you have a probe.** A `printer.cfg` that homes Z with the probe usually
-has a `[safe_z_home]` section, which microklippy refuses. Replace it with a
-`[homing_override]` that does the same: home X and Y, move the probe over
-the bed, then home Z. The one used in the probe test, for a 300 x 300 mm bed
-(change the X and Y to the middle of your bed, allowing for the probe's
-offset):
+has a `[safe_z_home]` section, which moves the probe over the bed before Z
+homes. microklippy runs it as Klipper v0.14 does, with all its options
+(`home_xy_position`, `speed`, `z_hop`, `z_hop_speed`, `move_to_previous`).
+The one used in the probe test, for a 300 x 300 mm bed with the probe 25 mm
+left of the nozzle:
+
+    [safe_z_home]
+    home_xy_position: 175, 150
+    speed: 120
+    z_hop: 10
+    z_hop_speed: 5
+    move_to_previous: True
+
+A `[homing_override]` that does the same works too, if your configuration
+already has one (a printer can't have both sections, in Klipper or here):
 
     [homing_override]
     axes: z
@@ -121,9 +130,6 @@ offset):
       G1 X175 Y150 F6000
       G28 Z
       G1 Z10 F600
-
-Keep a copy of the `[safe_z_home]` section: Klipper needs it back if you
-switch back.
 
 **What the test covered.** On the emulated Pi 3B: a CoreXY printer on one
 Octopus (Klipper v0.14 firmware), TMC2209 drivers with sensorless X and Y
@@ -140,7 +146,9 @@ and Octopus with a BLTouch homing Z through the `[homing_override]` above and
 a 5 x 5 `[bed_mesh]`. G28, `PROBE` and `BED_MESH_CALIBRATE` gave the same
 results, the same probe status and the same SAVE_CONFIG block as Klipper
 v0.14 on the same printer, and a print's first layer lay where Klipper's
-did.
+did. The same printer with the `[safe_z_home]` above in place of the
+`[homing_override]`: `G28`, `G28 X` and `G28 Z` made the same moves and gave
+the same results as Klipper v0.14, and so did a mesh and a short print.
 
 ## 1. Get the build
 
@@ -237,8 +245,8 @@ service `klipper-1`), give it: `sudo MKL_SERVICE=klipper-1 ./mkl-install.sh on`.
 
 If microklippy can't load your configuration, it stays in an error state and
 says why, in Mainsail and in `klippy.log`; for a section it doesn't know:
-`Section [safe_z_home] needs the module safe_z_home, which microklippy does
-not have yet`. Switch back (below), or remove that section if you don't need it.
+`Section [z_tilt] needs the module z_tilt, which microklippy does not have
+yet`. Switch back (below), or remove that section if you don't need it.
 
 ## Switching back to Klipper
 

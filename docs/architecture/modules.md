@@ -582,7 +582,10 @@ profile switches in the module they change (3.2). Done that way so far:
   profile at connect, `profile_name`, `relative_reference_index`,
   `BED_MESH_CALIBRATE` parameters and arithmetic, and Creality's commands
   and endpoints, as listed at the top of `bed_mesh.rs`;
-- `bltouch` (Creality's four differences as switches).
+- `bltouch` (Creality's four differences as switches);
+- `safe_z_home` (mainline only: no Creality printer has one);
+- the homing trigger's reason numbers (`trsync_start`, `trsync_trigger`):
+  Klipper v0.13 renumbered them; the Creality profiles keep v0.11's.
 
 Still to do: `resonance_tester` and `shaper_calibrate` are the port of
 Creality's 1.3.3.46 files (Klipper v0.11 with Creality's changes). On the

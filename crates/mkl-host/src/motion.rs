@@ -179,6 +179,7 @@ struct TrDispatch {
     active: bool,
     can_trigger: bool,
     reason_host: u8,
+    reason_past_end: u8,
     mcus: Vec<TdMcu>,
     /// The first trsync's completion is waiting (MCU_trsync._trigger_completion).
     completion: bool,
@@ -676,7 +677,11 @@ impl MotionCore {
                 self.min_restart_time = self.min_restart_time.max(self.print_time);
             }
             ToMotion::BackgroundFlush(on) => self.bg_flush = on,
-            ToMotion::TrsyncStart { trsyncs, reason_host } => {
+            ToMotion::TrsyncStart {
+                trsyncs,
+                reason_host,
+                reason_past_end,
+            } => {
                 let mcus = trsyncs
                     .into_iter()
                     .map(|t| TdMcu {
@@ -693,6 +698,7 @@ impl MotionCore {
                     active: true,
                     can_trigger: true,
                     reason_host,
+                    reason_past_end,
                     mcus,
                     completion: true,
                     home_end_clock: None,
@@ -1248,7 +1254,8 @@ impl MotionCore {
             if idx == 0 && clock >= end {
                 td.home_end_clock = None;
                 let (b, o, q) = (td.mcus[0].board, td.mcus[0].oid, td.mcus[0].queue);
-                self.send_trsync_trigger(b, o, q, 4); // REASON_PAST_END_TIME
+                let r = td.reason_past_end;
+                self.send_trsync_trigger(b, o, q, r);
             }
         }
         // the fast dispatch
