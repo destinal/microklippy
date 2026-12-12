@@ -158,8 +158,10 @@ fn parse_args() -> Args {
                 print!("{USAGE}");
                 std::process::exit(0);
             }
-            s if a.config.is_empty() && !s.starts_with('-') => a.config = s.to_string(),
+            // klippy.py's own path, which a start script may pass first (Klipper's systemd
+            // service runs `python $KLIPPER_ARGS`, and KLIPPER_ARGS begins with it)
             s if s.ends_with("klippy.py") => {}
+            s if a.config.is_empty() && !s.starts_with('-') => a.config = s.to_string(),
             s => {
                 eprintln!("unknown option {s}\n{USAGE}");
                 std::process::exit(2);
