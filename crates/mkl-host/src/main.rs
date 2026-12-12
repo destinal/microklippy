@@ -83,6 +83,8 @@ struct Args {
     commands: Vec<String>,
     file: Option<String>,
     use_stdin: bool,
+    /// klippy.py's path, when a start script passes it
+    klippy_py: Option<String>,
 }
 
 fn parse_args() -> Args {
@@ -105,6 +107,7 @@ fn parse_args() -> Args {
         commands: Vec::new(),
         file: None,
         use_stdin: false,
+        klippy_py: None,
     };
     let mut i = 0;
     let need = |i: usize| -> String {
@@ -161,7 +164,7 @@ fn parse_args() -> Args {
             }
             // klippy.py's own path, which a start script may pass first (Klipper's systemd
             // service runs `python $KLIPPER_ARGS`, and KLIPPER_ARGS begins with it)
-            s if s.ends_with("klippy.py") => {}
+            s if s.ends_with("klippy.py") => a.klippy_py = Some(s.to_string()),
             s if a.config.is_empty() && !s.starts_with('-') => a.config = s.to_string(),
             s => {
                 eprintln!("unknown option {s}\n{USAGE}");
@@ -175,6 +178,24 @@ fn parse_args() -> Args {
         std::process::exit(2);
     }
     a
+}
+
+/// What `info` reports as klipper_path where the profile names none. Moonraker reserves that
+/// folder (no uploads into it) and serves its config/ and docs/; an empty path made it reserve
+/// every file, so uploads failed. As Klippy: the folder above klippy/ when the start script names
+/// klippy.py (Klipper's own checkout, still installed beside microklippy), else the folder that
+/// holds this program.
+fn klipper_path(klippy_py: Option<&str>) -> String {
+    let from_script = klippy_py
+        .map(std::path::Path::new)
+        .and_then(|p| p.parent())
+        .and_then(|d| d.parent())
+        .filter(|d| !d.as_os_str().is_empty() && d.is_dir());
+    let dir = match from_script {
+        Some(d) => Some(d.to_path_buf()),
+        None => std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())),
+    };
+    dir.map(|d| d.display().to_string()).unwrap_or_default()
 }
 
 fn main() {
@@ -234,7 +255,10 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         Ok((c, t)) => (c, t, None),
         Err(e) => (Config::default(), String::new(), Some(e)),
     };
-    let profile = Profile::choose(args.profile.as_deref(), &text);
+    let mut profile = Profile::choose(args.profile.as_deref(), &text);
+    if profile.klipper_path.is_empty() {
+        profile.klipper_path = klipper_path(args.klippy_py.as_deref());
+    }
     klog!("Profile: {} ({})", profile.id, profile.reason);
     let mut p = Printer::new(cfg, mtx.clone(), prx, shared.clone(), profile);
     p.kx.args = StartArgs {
