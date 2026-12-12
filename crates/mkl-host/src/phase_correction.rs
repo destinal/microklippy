@@ -1062,9 +1062,12 @@ fn cmd_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                         true,
                     );
                     let dir = if pt.fwd { 1 } else { -1 };
-                    p.pc_recent(json!({"m": "cal", "stepper": name, "speed": v, "dir": dir,
-                        "before": pt.before.iter().map(|(h, x)| (h.to_string(), json!(x))).collect::<serde_json::Map<_, _>>(),
-                        "after": pt.after.iter().map(|(h, x)| (h.to_string(), json!(x))).collect::<serde_json::Map<_, _>>()}));
+                    p.pc_recent(json!({"m": "cal", "s": name, "v": v, "d": dir,
+                        "h": pt.before.iter().map(|(h, b)| {
+                            let a = pt.after.get(h).copied().unwrap_or(*b);
+                            let ok = pt.corr.get(h).is_some_and(|c| c.abs() > 0.0);
+                            (h.to_string(), json!([(b * 1000.0).round() / 1000.0, (a * 1000.0).round() / 1000.0, ok]))
+                        }).collect::<serde_json::Map<_, _>>()}));
                     for (h, b) in &pt.before {
                         let c = pt.corr.get(h).copied().unwrap_or_default();
                         report.push(json!({"stepper": name, "speed": v, "dir": dir, "h": h, "c": [c.re, c.im],
@@ -1107,7 +1110,7 @@ fn cmd_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         let _ = p.pc_enable();
     }
     r?;
-    let stamp = crate::resonance::time_stamp();
+    let stamp = session_stamp();
     let dir = p.pc()?.results_dir.clone();
     let _ = std::fs::create_dir_all(&dir);
     let rep = json!({"schema": 3, "type": "calibration", "session": stamp, "harmonics": harmonics,
@@ -1132,7 +1135,7 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let chip = p.pc_accel_chip()?;
     let only = g.get(p, "STEPPER", Some(""))?;
     let speeds_arg = g.get(p, "SPEEDS", Some(""))?;
-    let repeats = g.get_int(p, "REPEATS", Some(2))?.clamp(1, 10) as usize;
+    let repeats = g.get_int(p, "REPEATS", Some(3))?.clamp(2, 10) as usize;
     let harmonics = p.pc()?.harmonics.clone();
     let n = p.pc()?.steppers.len();
     if p.pc()?.tables.is_empty() {
@@ -1159,9 +1162,10 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             let Some(tables) = p.pc()?.tables.get(&name).cloned() else { continue };
             p.pc_reference(i)?;
             let speeds = p.pc_speeds(i, &VERIFY_SPEEDS_HZ, (!speeds_arg.is_empty()).then_some(speeds_arg.as_str()))?;
-            for (si, &v) in speeds.iter().enumerate() {
+            let total = speeds.len() * repeats * 4;
+            let mut point = 0usize;
+            for &v in speeds.iter() {
                 p.pc_check_stop()?;
-                p.pc_progress("verification", &name, si, speeds.len(), v, true, &speeds);
                 let half = p.pc_half_travel(i, v)?;
                 // per arm (off, on): the RSS over the harmonics, both directions, all repeats
                 let mut acc = [BTreeMap::<u8, Vec<f64>>::new(), BTreeMap::new()];
@@ -1170,6 +1174,10 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                     let order = if rep % 2 == 0 { [false, true] } else { [true, false] };
                     for on in order {
                         for fwd in [true, false] {
+                            p.pc_check_stop()?;
+                            p.pc_progress_x("verification", &name, point, total, v, fwd, &speeds,
+                                json!({"on": on, "arm": if on { "on" } else { "off" }, "repeat": rep + 1, "repeats": repeats}));
+                            point += 1;
                             // the calibrated tables at this speed, for this direction
                             let corr: BTreeMap<u8, C> = harmonics
                                 .iter()
@@ -1191,8 +1199,9 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                                 "noise_h": noise.iter().map(|(h, x)| (h.to_string(), json!(x))).collect::<serde_json::Map<_, _>>(),
                                 "z_h": a.iter().map(|(h, z)| (h.to_string(), json!([z.re, z.im]))).collect::<serde_json::Map<_, _>>(),
                                 "disp_harm": disp_harm, "out_of_band": harmonics.iter().filter(|h| !a.contains_key(h)).collect::<Vec<_>>()}));
-                            p.pc_recent(json!({"m": "ver", "stepper": name, "speed": v, "dir": if fwd { 1 } else { -1 },
-                                "arm": if on { "on" } else { "off" }, "disp_harm": disp_harm}));
+                            p.pc_recent(json!({"m": "ver", "s": name, "v": v, "d": if fwd { 1 } else { -1 },
+                                "on": on, "arm": if on { "on" } else { "off" }, "r": rep,
+                                "harm": (disp_harm * 1000.0).round() / 1000.0, "band": null}));
                             for (h, z) in a {
                                 acc[on as usize].entry(h).or_default().push(z.abs());
                             }
@@ -1243,7 +1252,7 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let (off, on) = (sums[0].sqrt(), sums[1].sqrt());
     let change = if off > 0.0 { 100.0 * (on - off) / off } else { 0.0 };
     p.respond_info(&format!("phase correction verified: motor harmonics, all speeds (RSS): {off:.2} -> {on:.2} um ({change:+.0} %)"), true);
-    let stamp = crate::resonance::time_stamp();
+    let stamp = session_stamp();
     let dir = p.pc()?.results_dir.clone();
     let _ = std::fs::create_dir_all(&dir);
     // the plugin's verification report (schema 3): a row per stroke, the per-speed figures per arm
@@ -1288,26 +1297,97 @@ fn chrono_like(t: f64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rem / 3600, rem / 60 % 60, rem % 60)
 }
 
+/// A report's session name, as the plugin writes it: YYYYMMDD-HHMMSS.
+fn session_stamp() -> String {
+    chrono_like(wall()).replace(['-', ':'], "").replace(' ', "-")
+}
+
 /// The host's wall clock (s), for the reports and the progress.
 fn wall() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-/// A short stable identity of a motor's tables (the plugin's tables_id: the same tables give the same id).
-fn tables_id(t: &Tables) -> String {
-    let mut h: u64 = 1469598103934665603;
-    for (d, m) in t.iter().enumerate() {
-        for (hh, pts) in m {
-            for q in pts {
-                for x in [d as f64, *hh as f64, q.0, (q.1 * 1e5).round(), (q.2 * 1e4).round()] {
-                    for b in x.to_bits().to_le_bytes() {
-                        h = (h ^ b as u64).wrapping_mul(1099511628211);
-                    }
-                }
-            }
+/// SHA-1 of a byte string (for the plugin's tables_id).
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let mut msg = data.to_vec();
+    let bits = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bits.to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+        for (i, wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5A827999),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = t;
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
+            *x = x.wrapping_add(y);
         }
     }
-    format!("{:010x}", h & 0xff_ffff_ffff)
+    let mut out = [0u8; 20];
+    for (i, x) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
+    }
+    out
+}
+
+/// A float as Python's json.dumps writes float("%.9g" % x): nine significant digits, then the shortest
+/// repr ("10.0", "0.02636", "1e-05").
+fn py_float(x: f64) -> String {
+    let r: f64 = format!("{x:.8e}").parse().unwrap_or(x);
+    if r == 0.0 {
+        return if r.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+    }
+    let e = r.abs().log10().floor() as i32;
+    if !(-4..16).contains(&e) {
+        // Python's repr: mantissa e[+-]XX, two exponent digits at least
+        let t = format!("{r:e}");
+        let (m, ex) = t.split_once('e').unwrap_or((&t, "0"));
+        let n: i32 = ex.parse().unwrap_or(0);
+        return format!("{m}e{}{:02}", if n < 0 { '-' } else { '+' }, n.abs());
+    }
+    format!("{r:?}")
+}
+
+/// The plugin's tables_id (profiles.tables_id): the first ten hex digits of the SHA-1 of the canonical
+/// JSON of [[dir, h, [[speed, mag, phase], ...]] for dir 0, 1 and each harmonic in order], so that a report
+/// of either host names the same tables the same way.
+fn tables_id(t: &Tables) -> String {
+    let mut harmonics: Vec<u8> = t.iter().flat_map(|m| m.keys().copied()).collect();
+    harmonics.sort();
+    harmonics.dedup();
+    let mut parts = Vec::new();
+    for d in 0..2 {
+        for h in &harmonics {
+            let pts: Vec<String> = t[d]
+                .get(h)
+                .map(|v| v.iter().map(|q| format!("[{},{},{}]", py_float(q.0), py_float(q.1), py_float(q.2))).collect())
+                .unwrap_or_default();
+            parts.push(format!("[{d},{h},[{}]]", pts.join(",")));
+        }
+    }
+    let canon = format!("[{}]", parts.join(","));
+    sha1(canon.as_bytes())[..5].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl Printer {
@@ -1320,12 +1400,20 @@ impl Printer {
         let cfgdir = std::path::Path::new(&self.kx.args.config_file).parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let results_path = std::path::Path::new(&pc.results_dir).strip_prefix(&cfgdir).ok().map(|p| p.to_string_lossy().to_string());
         let saved = std::fs::metadata(&pc.profile_path).and_then(|m| m.modified()).ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| chrono_like(d.as_secs_f64()));
         let prev = format!("{}.prev.json", pc.profile_path.trim_end_matches(".json"));
         let previous = std::fs::metadata(&prev).and_then(|m| m.modified()).ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| chrono_like(d.as_secs_f64()));
+        // the default speeds per motor, as the panels prefill their dialogs
+        let mut defaults = serde_json::Map::new();
+        for (i, s) in pc.steppers.iter().enumerate() {
+            let per = self.pc_period(i);
+            let sp = |hz: &[f64]| hz.iter().map(|f| (f * per * 10.0).round() / 10.0).collect::<Vec<_>>();
+            let un = if matches!(self.steppers[s.st].kin, mkl_motion::itersolve::Kin::CoreXyPlus | mkl_motion::itersolve::Kin::CoreXyMinus) { 0.7071 } else { 1.0 };
+            defaults.insert(s.name.clone(), json!({"calibration": sp(&DEFAULT_SPEEDS_HZ), "verify": sp(&VERIFY_SPEEDS_HZ), "period_mm": per, "un": un}));
+        }
         let top = self.th.max_velocity;
-        let per = if pc.steppers.is_empty() { 0.8 } else { self.pc_period(0) };
+        let _per = if pc.steppers.is_empty() { 0.8 } else { self.pc_period(0) };
         let v = json!({
             "version": "0.16.0 (microklippy port)",
             "enabled": pc.enabled,
@@ -1352,13 +1440,13 @@ impl Printer {
             "tables_id_profile": {},
             "previous": previous,
             "checks": {"numpy": true, "accelerometer": chip.is_some(), "auto_enable": pc.auto_enable,
-                       "accel": obj(&|_| json!({"chip": chip, "source": if pc.accel_chip.is_some() { "accel_chip" } else { "resonance_tester" }, "found": chip.is_some()}))},
+                       "accel": obj(&|_| json!({"chip": chip, "source": if pc.accel_chip.is_some() { "accel_chip" } else { "[resonance_tester]" }, "found": chip.is_some()}))},
             "plots": {"matplotlib": false, "why": "microklippy draws no PNG graphs (the panel draws the reports)", "drawing": [], "error": null},
             "sources": obj(&|_| Value::Null),
             "calibrate": obj(&|n| json!({"tables": if pc.tables.contains_key(n) { "single" } else { "none" }, "merge": "not in microklippy"})),
             "speeds": {"calibration": null, "verify": null, "max_speed": pc.max_speed.min(top), "max_points": 31, "merge": false,
-                       "kinematics": if self.corexy { "corexy" } else { "cartesian" }, "period_mm": per,
-                       "sec_per_speed": {"calibration": 30.0, "verify_run": 2.1}},
+                       "kinematics": if self.corexy { "corexy" } else { "cartesian" },
+                       "sec_per_speed": {"calibration": 30.0, "split": 65.0, "verify": 25.2}, "defaults": defaults},
             "settings": self.pc_settings_json(),
             "results_root": if results_path.is_some() { json!("config") } else { Value::Null },
             "results_path": results_path,
@@ -1371,13 +1459,17 @@ impl Printer {
         let pc = self.pc.as_ref().unwrap();
         let chip = self.pc_accel_chip().ok().map(|c| self.accel.chips[c].name.clone());
         let c = self.pc_center();
-        let values = json!({"calibration_center": [c[0], c[1]], "calibration_z_height": c[2],
-                            "calibration_margin": pc.margin, "calibration_accel": pc.calibration_accel,
-                            "calibration_travel_speed": pc.travel_speed, "calibration_max_speed": pc.max_speed,
-                            "accel_chip": chip, "compression_error": pc.compression_error});
+        let _ = (&chip, c);
+        let values = json!({"calibration_speeds": null, "verify_speeds": null,
+                            "calibration_center": pc.center, "calibration_z_height": pc.z_height,
+                            "calibration_max_speed": pc.max_speed, "calibration_accel": pc.calibration_accel,
+                            "calibration_travel_speed": pc.travel_speed, "calibration_margin": pc.margin,
+                            "calibration_model": "table", "accel_chip": pc.accel_chip, "motor_accel_chips": {},
+                            "keep_raw": false, "live_speed": 40.0, "live_strokes": 24, "vibration_test": "auto",
+                            "plot_theme": "light"});
         let sources: serde_json::Map<String, Value> =
             values.as_object().unwrap().keys().map(|k| (k.clone(), json!("printer.cfg"))).collect();
-        json!({"values": values, "sources": sources, "config": values, "file": null,
+        json!({"values": values, "sources": sources, "config": values, "file": format!("{}/settings.json", pc.results_dir),
                "problem": "microklippy takes the settings from printer.cfg; the panel cannot change them",
                "accel_chips": self.accel.chips.iter().map(|c| c.name.clone()).collect::<Vec<_>>()})
     }
@@ -1393,12 +1485,13 @@ impl Printer {
                 pc.stop = running;
                 json!({"stopping": running})
             }
-            "phase_correction/settings" => self.pc_settings_json(),
+            "phase_correction/settings" => json!({"changed": [], "settings": self.pc_settings_json()}),
             // the Vibration test dialog: Shake&Tune and Wobblescope are not in microklippy
             "phase_correction/vibration_test" => json!({
-                "tools": {"shaketune": {"ok": false, "why": "Shake&Tune runs inside Klipper; microklippy does not have it"},
-                          "wobblescope": {"ok": false, "why": "not in microklippy"}},
-                "default": null}),
+                "setting": "auto",
+                "tools": {"shaketune": {"ok": false, "why": "Shake&Tune runs inside Klipper's Python; microklippy does not have it"},
+                          "wobblescope": {"ok": false, "why": "not in microklippy", "version": null}},
+                "auto": null, "run_s": {}}),
             _ => return None,
         };
         Some(Ok(crate::api::from_serde(&r)))
@@ -1416,11 +1509,20 @@ impl Printer {
 
     /// A measurement's progress, for the panels.
     fn pc_progress(&mut self, mode: &str, stepper: &str, index: usize, total: usize, speed: f64, fwd: bool, speeds: &[f64]) {
+        self.pc_progress_x(mode, stepper, index, total, speed, fwd, speeds, json!({}));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pc_progress_x(&mut self, mode: &str, stepper: &str, index: usize, total: usize, speed: f64, fwd: bool, speeds: &[f64], extra: Value) {
         let pc = self.pc.as_mut().unwrap();
         let elapsed = wall() - pc.started;
         let eta = if index > 0 { Some(elapsed / index as f64 * (total - index) as f64) } else { None };
-        pc.progress = Some(json!({"mode": mode, "stepper": stepper, "index": index, "total": total, "speed": speed,
-                                  "dir": if fwd { 1 } else { -1 }, "elapsed": elapsed, "eta": eta, "speeds": speeds}));
+        pc.progress = Some(json!({"mode": mode, "stepper": stepper, "index": index + 1, "total": total, "speed": speed,
+                                  "dir": if fwd { 1 } else { -1 }, "elapsed": (elapsed * 10.0).round() / 10.0,
+                                  "eta": eta.map(|e| (e * 10.0).round() / 10.0), "speeds": speeds}));
+        if let (Some(Value::Object(m)), Value::Object(x)) = (pc.progress.as_mut(), extra) {
+            m.extend(x);
+        }
     }
 
     fn pc_recent(&mut self, entry: Value) {
@@ -1446,9 +1548,11 @@ impl Printer {
         pc.calibrating = None;
         pc.progress = None;
         pc.stop = false;
-        pc.last_run = Some(json!({"mode": mode, "stepper": if stepper.is_empty() { Value::Null } else { json!(stepper) },
-                                  "started": pc.started, "finished": wall(), "ok": r.is_ok(),
-                                  "error": r.as_ref().err()}));
+        let stopped = r.as_ref().err().is_some_and(|e| e.contains("stopped on request"));
+        pc.last_run = Some(json!({"mode": mode, "started": chrono_like(pc.started),
+                                  "stepper": if stepper.is_empty() { Value::Null } else { json!(stepper) },
+                                  "finished": chrono_like(wall()), "ok": r.is_ok(), "error": r.as_ref().err(),
+                                  "stopped": stopped, "report": pc.last_report_name, "warnings": []}));
     }
 
     /// The reports' meta: when, what made them, the motors.
@@ -1466,10 +1570,18 @@ impl Printer {
     }
 
     fn pc_check_stop(&self) -> PResult<()> {
-        if self.pc.as_ref().is_some_and(|pc| pc.stop) {
-            return Err("phase_correction: stopped on request (nothing was changed)".into());
-        }
-        Ok(())
+        let Some(pc) = self.pc.as_ref().filter(|pc| pc.stop) else { return Ok(()) };
+        // (the plugin's words, which the panels show)
+        let pr = pc.progress.clone().unwrap_or(Value::Null);
+        let mode = pr["mode"].as_str().unwrap_or("measurement").to_string();
+        let done = pr["index"].as_u64().unwrap_or(1).saturating_sub(1);
+        let total = pr["total"].as_u64().unwrap_or(0);
+        let tail = match mode.as_str() {
+            "calibration" => " - the previous calibration is kept",
+            "verification" => " - no report; the correction state is restored",
+            _ => "",
+        };
+        Err(format!("phase correction {mode} stopped on request after {done} of {total} points{tail}"))
     }
 }
 
@@ -1504,6 +1616,16 @@ mod tests {
         // the correction cancels the response
         let c = C::default().sub(d2.div(g2));
         assert!(d.add(g.mul(c)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sha1_and_the_plugins_float_form() {
+        let h: String = sha1(b"abc").iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(h, "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(py_float(10.0), "10.0");
+        assert_eq!(py_float(0.02636), "0.02636");
+        assert_eq!(py_float(-2.3537), "-2.3537");
+        assert_eq!(py_float(0.00001), "1e-05");
     }
 
     #[test]
