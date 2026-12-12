@@ -87,7 +87,8 @@ above (docs/architecture/modules.md):
   lends it the stepper and takes the position back afterwards). Passed all
   five gates against stock (README);
 - the Ender-3 V3 KE pilot (the Nebula Pad line, a CR-Touch beside the strain
-  gauge): in progress;
+  gauge, prtouch_v2 and z_compensate ported in a clean room): passed all
+  five gates against stock (README);
 - closed vendor modules rebuilt in a clean room, each checked on scribbler's
   bench against the stock printer;
 - WASM modules, later.

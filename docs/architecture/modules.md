@@ -551,6 +551,7 @@ expects that flow.
 | `START_STEP_PRTOUCH`, `SAFE_DOWN_Z` | move Z on the board without telling Klipper | the same moves, then Z is unhomed | stock bug (K9), as the K1's B6 |
 | `manual_get_pres` (re-reading lost pressure records) | sent to the step object | sent to the pressure object | stock slip (K11), as the K1's B5 |
 | waiting for a touch that ran out of travel | until the timeout | ends when the step side reports its travel done | follows from the floor above |
+| the lift after a touch | the touch's travel in steps is turned into millimetres and back, truncated: a travel of 969 steps (4.845 mm) lifts 968, and the group ends a step below its start without Klipper knowing | lifts the travel in steps, and logs it when the two differ | stock slip; seen on a new KE, whose touches start lower (z_offset 0), where it stopped the first self-check |
 
 Elsewhere:
 

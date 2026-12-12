@@ -637,7 +637,17 @@ impl Printer {
             let agree = res_z.len() + 1 >= crt_cnt && max - min <= probe_min_3err;
             let can_rt = agree || i + 1 == pro_cnt;
             let up_min_z = n_down as f64 * mm;
-            let (cnt_up, us_up, acc_up) = self.pr_get_step_cnts(up_min_z, c.tri_z_up_spd);
+            let (mut cnt_up, us_up, acc_up) = self.pr_get_step_cnts(up_min_z, c.tri_z_up_spd);
+            // Stock slip: the travel goes through millimetres and back, truncated, so a travel such
+            // as 969 steps (4.845 mm) comes back as 968 and the group ends a step below its start,
+            // without Klipper knowing. The lift is the travel in steps.
+            if cnt_up != n_down {
+                pl(
+                    "RUN_STEP_PRTOUCH",
+                    &format!("lift of {n_down} steps, not {cnt_up} ({up_min_z:.6} mm rounded down)"),
+                );
+                cnt_up = n_down;
+            }
             let lift = if !can_rt && up_min_z > c.best_above_z / 2. {
                 let half = (c.best_above_z / 2. / mm) as i64;
                 owed += cnt_up - half;
