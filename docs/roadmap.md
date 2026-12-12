@@ -84,7 +84,10 @@ above (docs/architecture/modules.md):
   printer, the first one `creality-k1`;
 - the K1C pilot: the stock K1C's modules in order, prtouch as the showcase
   (its board steps Z by itself, outside the step queue: the motion core
-  lends it the stepper and takes the position back afterwards);
+  lends it the stepper and takes the position back afterwards). Passed all
+  five gates against stock (README);
+- the Ender-3 V3 KE pilot (the Nebula Pad line, a CR-Touch beside the strain
+  gauge): in progress;
 - closed vendor modules rebuilt in a clean room, each checked on scribbler's
   bench against the stock printer;
 - WASM modules, later.

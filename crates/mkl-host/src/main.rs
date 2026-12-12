@@ -314,9 +314,10 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         }
         p.setup_motion();
         p.tmc_connect();
-        p.query_stepper_positions()?;
-        // bltouch's klippy:connect
+        // bltouch's klippy:connect: Klippy registers it with the section, before the steppers' own
+        // (their position queries)
         p.bltouch_connect();
+        p.query_stepper_positions()?;
         // bed_mesh's klippy:connect
         p.bed_mesh_connect()?;
         Ok(())

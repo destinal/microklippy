@@ -10,6 +10,46 @@ microklippy is derived from [Klipper](https://www.klipper3d.org)
 is free software under the GNU General Public License version 3 (see
 `LICENSE`). Every file that follows Klipper's code says which part.
 
+## Stock printers: microklippy in Klippy's place
+
+microklippy now runs stock Creality printers in place of their own Klippy,
+inside scribbler's emulated printers: the vendor's `printer.cfg`, screen
+program and services stay as they are and talk to microklippy over Klippy's
+API socket (docs/architecture/modules.md, "Vendor profiles").
+
+### The K1C pilot: passed
+
+The first was a K1C on Creality's firmware 1.3.3.46 (four boards, CoreXY
+with sensorless X and Y, the strain-gauge nozzle probe prtouch, ported in a
+clean room). It passed all five gates against stock Klippy on the same
+emulated printer:
+
+1. It boots in Klippy's place, the screen connects, and temperatures and
+   fans set from the screen match stock.
+2. Homing, Z by prtouch included: the boards receive the same
+   configuration (the same CRCs), the same prtouch and TMC commands, and the
+   same Z steps.
+3. Probing and a 5 x 5 mesh match stock within the spread stock shows
+   between runs; SAVE_CONFIG writes the same block.
+4. Prints from the screen and through Moonraker complete like stock's, with
+   pause, resume, cancel and a power-loss resume.
+5. A fresh K1C goes through Creality's own first-start pages and
+   self-check (heating, fans, input shaping, auto levelling) and prints its
+   first file.
+
+On that last gate microklippy used 84 s of the printer's processor over
+the self-check, against 433 s for stock Klippy, and 39 s against 102 s for
+the first print.
+
+Input shaping first gave scattered results (EI at 37.8, 34.6 and 52.4 Hz).
+The cause was microklippy's own: its accelerometer queries took a reply
+only if it arrived after the question, and scribbler's simulated board
+answers faster than the serial line's own timing would allow, so a reply
+could look early; after six such tries the measurement stopped mid-sweep.
+Queries now match replies as Klipper does, by the send time of the
+command they answer. Five calibrations in a row then gave EI 52.4 Hz with
+0.0% vibration each time, as stock does, from the same 410,000 samples.
+
 ## State: phase 2 (motion) done
 
 microklippy prints. On a simulated BigTreeTech Octopus v1.1 running
@@ -39,8 +79,9 @@ What works:
 - Heaters: PID and watermark control on each reading, the heater's PWM sent
   ahead as Klipper sends it, verify_heater. Fans with kick start.
 
-Not yet: several boards, probes and bed meshes, TMC drivers, macros, a
-network API, the ESP32-P4 port itself (docs/roadmap.md).
+Since then (phase 3, through the stock-printer pilots above): several
+boards, probes and bed meshes, TMC2208 and TMC2209 drivers, macros, Klippy's
+API socket. Not yet: the ESP32-P4 port itself (docs/roadmap.md).
 
 ### Phase 2 results
 
