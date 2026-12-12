@@ -9,6 +9,7 @@ use crate::msgs::ToMotion;
 use crate::printer::{PResult, Printer};
 use crate::toolhead::pos_mm;
 use mkl_motion::trapq::mm64_to_pos;
+use mkl_time::{ms, HOST_HZ};
 
 /// The steppers a module holds.
 #[derive(Debug)]
@@ -77,7 +78,25 @@ impl Printer {
         let min_clock = steppers
             .iter()
             .map(|&s| self.print_time_to_clock(self.steppers[s].mcu, st.print_time.max(pt)))
-            .collect();
+            .collect::<Vec<u64>>();
+        // wait_moves() trusts the estimate of the board's clock, which runs ahead of the board whenever
+        // its time is slowed (an emulator under load; seen 4 ms ahead after a 0.6 s lift). A module that
+        // then drives the motor itself shares its dir pin with the host's last queued steps: one of them
+        // run after the module's start sets the pin back, and the module's move goes the wrong way
+        // (G28 Z and mesh probes running 306 mm away from the bed). Stock's Python leaves 0.1-0.3 s
+        // here; microklippy asks each board its clock until the last queued step has run.
+        for (i, &s) in steppers.iter().enumerate() {
+            let mcu = self.steppers[s].mcu;
+            for _ in 0..50 {
+                let Ok(m) = self.query_text(mcu, "get_clock", "clock", None) else { break };
+                let now = self.clock32_to_clock64(mcu, m.int("clock") as u32);
+                if now >= min_clock[i] {
+                    break;
+                }
+                let left = (min_clock[i] - now) as f64 * HOST_HZ as f64 / self.mcus[mcu].freq.max(1.);
+                self.pause((left as u64).clamp(ms(1), ms(100)));
+            }
+        }
         let mut axes = Vec::new();
         for &s in steppers {
             for a in self.axes_of_stepper(s) {

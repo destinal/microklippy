@@ -504,6 +504,7 @@ published source):
 | `SAFE_MOVE_Z` | sends only its stop commands, moves nothing | the same (a no-op), kept on purpose; also with `STA=1` and non-zero `DIS`, `SPD` and `RDO`, where stock would start a pressure-armed move (never seen on the bench) | as stock |
 | `SAFE_DOWN_Z`, in detail | — | a guarded down move of `DOWN_DIS` (5 mm) at the probing speed with the gauges armed, so it stops on contact, then `UP_DIS` (0) up, both on the board; Z is then unhomed | the specification knows only the parameters and the speed |
 | the pressure side's stop after a touch | sent and not waited for (Python's pace leaves 0.1-0.3 s before the next command) | acknowledged by the bed board before anything else is sent; a board-driven lift that still ends short is completed once | microklippy's next command follows within milliseconds and overtook the stop (a lift ended at once, Z lost) |
+| a board-driven move right after host Z moves | starts once `wait_moves()` sees the estimated board clock past the last move; Python's pace adds 0.1-0.3 s | starts once the board itself reports a clock past the last queued Z step (`get_clock`, when the lease is taken) | the estimate runs ahead of the board when its time is slowed; a host step run after the board's start set the shared dir pin back, and the board's move went the wrong way (mesh probes and G28 Z ran away from the bed, key533) |
 | a G28 Z ended by a shutdown | "Homing failed due to printer shutdown" (key4) only for X/Y moves | the same for prtouch's Z homing | follows from the B4 fix |
 
 Elsewhere:
