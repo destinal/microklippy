@@ -1136,7 +1136,8 @@ impl Printer {
             ("custom_macro", false) if self.profile.creality => self.load_custom_macro(name)?,
             ("fan_feedback", false) if self.profile.creality => self.load_fan_feedback(name)?,
             ("bl24c16f", _) if self.profile.creality => self.load_bl24c16f(name)?,
-            ("respond" | "save_variables" | "force_move" | "firmware_retraction" | "skew_correction", _) if !self.allow_unported => {
+            ("respond", false) => self.load_respond(name)?,
+            ("save_variables" | "force_move" | "firmware_retraction" | "skew_correction", _) if !self.allow_unported => {
                 return Err(self.unported(name));
             }
             _ => {

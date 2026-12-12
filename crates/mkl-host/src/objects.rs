@@ -203,6 +203,8 @@ pub struct Objects {
     pub pause_command_sent: bool,
     /// pause_resume's sd_paused: the pause stopped the file being printed
     pub sd_paused: bool,
+    /// [respond]'s default prefix (None without the section)
+    pub respond_prefix: Option<String>,
 }
 
 fn secs(t: u64) -> f64 {

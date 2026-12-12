@@ -35,6 +35,7 @@ mod probe;
 mod prtouch;
 mod prtouch_cal;
 mod resonance;
+mod respond;
 mod status;
 mod tmc;
 mod tmc_regs;
