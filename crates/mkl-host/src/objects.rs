@@ -318,6 +318,16 @@ impl Printer {
         Ok(())
     }
 
+    /// temperature_mcu's read16(): a 16-bit word of the chip's memory (debug_read order=1).
+    fn mcu_read16(&mut self, mcu: usize, addr: u32) -> PResult<f64> {
+        let data = self.mcus[mcu]
+            .dict
+            .encode_text(&format!("debug_read order=1 addr={addr}"))
+            .map_err(|e| e.to_string())?;
+        let m = self.query(mcu, data, "debug_result", None, crate::msgs::Queue::Default, 0, 0)?;
+        Ok(m.int("val") as f64)
+    }
+
     /// temperature_mcu's _mcu_identify(): the slope and base for the MCU's type, then the ADC's limits.
     pub fn mcu_sensors_identified(&mut self) -> PResult<()> {
         for i in 0..self.obj.sensors.len() {
@@ -329,8 +339,23 @@ impl Printer {
             let (slope, base) = if mcu_type.starts_with("gd32f303xe") && self.profile.creality {
                 let s = 3.3 / -0.004100;
                 (s, calc_base(s, 25., 1.45 / 3.3))
-            } else if mcu_type.starts_with("stm32f1") || mcu_type.starts_with("gd32f303") || mcu_type.starts_with("stm32f2") || mcu_type.starts_with("stm32f4") {
-                // config_stm32f1 (and its relatives without calibration values)
+            } else if mcu_type.starts_with("stm32f2") {
+                // config_stm32f2
+                let s = 3.3 / 0.002500;
+                (s, calc_base(s, 25., 0.76 / 3.3))
+            } else if let Some((a1, a2, t2, scale)) = stm32_cal(&mcu_type) {
+                // config_stm32f4 / f0x2 / g0 / h7: the chip's factory calibration words, read with debug_read
+                let r1 = self.mcu_read16(mcu, a1)? * scale;
+                let r2 = self.mcu_read16(mcu, a2)? * scale;
+                let s = (t2 - 30.) / (r2 - r1);
+                (s, calc_base(s, 30., r1))
+            } else if mcu_type.starts_with("stm32f070") {
+                // config_stm32f070: the f1 slope, the 30 C word as the base
+                let s = 3.3 / -0.004300;
+                let r1 = self.mcu_read16(mcu, 0x1FFFF7B8)? / 4095.;
+                (s, calc_base(s, 30., r1))
+            } else if mcu_type.starts_with("stm32f1") || mcu_type.starts_with("gd32f303") {
+                // config_stm32f1
                 let s = 3.3 / -0.004300;
                 (s, calc_base(s, 25., 1.43 / 3.3))
             } else if mcu_type.starts_with("linux") {
@@ -1153,4 +1178,23 @@ fn cmd_set_filament_sensor(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let e = g.get_int(p, "ENABLE", Some(1))?;
     p.obj.filament[g.arg].enabled = e != 0;
     Ok(())
+}
+
+/// temperature_mcu's chips with factory calibration words: (address at 30 C, address at the upper point, that
+/// point's temperature, the scale from the word to the ADC fraction), by the MCU's name as Klipper matches it.
+fn stm32_cal(mcu_type: &str) -> Option<(u32, u32, f64, f64)> {
+    let t = mcu_type;
+    if t.starts_with("stm32f4") {
+        Some((0x1FFF7A2C, 0x1FFF7A2E, 110., 1. / 4095.))
+    } else if t.starts_with("stm32f042") || t.starts_with("stm32f072") {
+        Some((0x1FFFF7B8, 0x1FFFF7C2, 110., 1. / 4095.))
+    } else if t.starts_with("stm32g0") || t.starts_with("stm32g4") || t.starts_with("stm32l4") {
+        Some((0x1FFF75A8, 0x1FFF75CA, 130., 3.0 / (3.3 * 4095.)))
+    } else if t.starts_with("stm32h723") {
+        Some((0x1FF1E820, 0x1FF1E840, 130., 1. / 4095.))
+    } else if t.starts_with("stm32h7") {
+        Some((0x1FF1E820, 0x1FF1E840, 110., 1. / 65535.))
+    } else {
+        None
+    }
 }
