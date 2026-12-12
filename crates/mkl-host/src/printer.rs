@@ -386,6 +386,10 @@ pub struct Printer {
     pub cfg_remove_sections: Vec<String>,
     /// [adxl345] chips, their SPI devices and clients; [resonance_tester]
     pub accel: crate::adxl345::Accel,
+    /// [phase_correction]
+    pub pc: Option<Box<crate::phase_correction::PhaseCorrection>>,
+    /// its steppers' names until the steppers exist (klippy:connect)
+    pub pc_pending_names: Vec<String>,
 }
 
 impl Printer {
@@ -480,6 +484,8 @@ impl Printer {
             cfg_pending: Vec::new(),
             cfg_remove_sections: Vec::new(),
             accel: Default::default(),
+            pc: None,
+            pc_pending_names: Vec::new(),
         }
     }
 
@@ -1089,6 +1095,7 @@ impl Printer {
             }
             ("adxl345", _) => self.load_adxl345(name)?,
             ("resonance_tester", false) => self.load_resonance_tester(name)?,
+            ("phase_correction", false) => self.load_phase_correction(name)?,
             ("gcode_arcs", false) => self.arc_resolution = Some(self.cfg.get_f64("gcode_arcs", "resolution", Some(1.))?),
             ("display_status", false) => self.load_display_status()?,
             ("virtual_sdcard", false) => self.load_virtual_sdcard(name)?,

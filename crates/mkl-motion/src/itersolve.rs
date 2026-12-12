@@ -12,6 +12,7 @@
 // step times. The search (secant method, bracketing, bisection) is Klipper's;
 // its tolerances are float32's.
 
+use crate::phase::PhaseFilter;
 use crate::stepcompress::StepCompress;
 use crate::trapq::{Pos, Segment, TrapQ};
 use mkl_time::ClockMap;
@@ -304,6 +305,41 @@ fn pa_range_integrate(tq: &TrapQ, i: usize, t: f32, pa: f32, hst: f32) -> f32 {
     res
 }
 
+/// Axis `a`'s velocity (mm/s) at `t` s from segment `i`'s start, across segments as far as `t`
+/// reaches (before the first and after the last: standing still).
+fn axis_velocity(tq: &TrapQ, i: usize, t: f32, a: usize) -> f32 {
+    let vel = |m: &Segment, tt: f32| m.axes_r[a] * (m.start_v + 2.0 * m.half_accel * tt);
+    let s = &tq.segments[i];
+    if (0.0..=s.move_t_s).contains(&t) {
+        return vel(s, t);
+    }
+    let n = tq.segments.len();
+    if t > s.move_t_s {
+        let mut rem = t - s.move_t_s;
+        let mut j = i;
+        while j + 1 < n {
+            let next = &tq.segments[j + 1];
+            if rem <= next.move_t_s {
+                return vel(next, rem);
+            }
+            rem -= next.move_t_s;
+            j += 1;
+        }
+        return 0.0;
+    }
+    let mut back = -t;
+    let mut j = i;
+    while j > 0 {
+        let prev = &tq.segments[j - 1];
+        if back <= prev.move_t_s {
+            return vel(prev, prev.move_t_s - back);
+        }
+        back -= prev.move_t_s;
+        j -= 1;
+    }
+    0.0
+}
+
 /// A stepper's kinematics: its kind, its input shaper (x, y), its step distance and the
 /// state of its step generation.
 #[derive(Debug, Clone)]
@@ -324,6 +360,8 @@ pub struct Stepper {
     clock_ref: (u64, u64, u64),
     rate: u128,
     step_mm: f32,
+    /// Phase correction (phase.rs): the motor's periodic error cancelled by step timing.
+    pub phase: Option<alloc::boxed::Box<PhaseFilter>>,
 }
 
 impl Stepper {
@@ -342,6 +380,7 @@ impl Stepper {
             clock_ref: (u64::MAX, 0, 0),
             rate: clock_map.rate_q64(),
             step_mm: (rd_pm as f64 / spr as f64 / 1e9) as f32,
+            phase: None,
         }
     }
 
@@ -432,8 +471,43 @@ impl Stepper {
         self.anchor + (self.steps as i128 * self.rd_pm as i128 / self.spr as i128) as i64
     }
 
-    /// The stepper's position (mm) at `t` s into segment `i`, relative to `r`.
+    /// The stepper's position (mm) at `t` s into segment `i`, relative to `r`: the kinematics'
+    /// (input shaping included), shifted by the phase correction where one is set.
     pub fn calc_position(&self, tq: &TrapQ, i: usize, t: f32, r: Pos) -> f32 {
+        let pos = self.calc_inner(tq, i, t, r);
+        match &self.phase {
+            Some(f) if !f.mute && !matches!(self.kin, Kin::Extruder { .. }) => pos + f.shift(r, pos, self.velocity(tq, i, t)),
+            _ => pos,
+        }
+    }
+
+    /// The stepper's velocity (mm/s) at `t` s into segment `i`: the derivative of calc_inner()
+    /// (input shaping included; not for an extruder).
+    pub fn velocity(&self, tq: &TrapQ, i: usize, t: f32) -> f32 {
+        let c = self.kin.coeffs();
+        let s = &tq.segments[i];
+        let tc = t.min(s.move_t_s);
+        let mut v = 0.0f32;
+        for (a, &ca) in c.iter().enumerate() {
+            if ca == 0.0 {
+                continue;
+            }
+            let p = match a {
+                0 => Some(&self.sx),
+                1 => Some(&self.sy),
+                _ => None,
+            };
+            v += ca * match p {
+                Some(p) if p.n > 0 => (0..p.n).map(|j| p.a[j] * axis_velocity(tq, i, t + p.t[j], a)).sum::<f32>(),
+                _ if t > s.move_t_s => 0.0,
+                _ => s.axes_r[a] * (s.start_v + 2.0 * s.half_accel * tc),
+            };
+        }
+        v
+    }
+
+    /// The kinematics' position (mm) at `t` s into segment `i`, relative to `r`.
+    fn calc_inner(&self, tq: &TrapQ, i: usize, t: f32, r: Pos) -> f32 {
         let s = &tq.segments[i];
         if let Kin::Extruder { pa, hst } = self.kin {
             if hst == 0.0 {

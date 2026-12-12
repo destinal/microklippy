@@ -696,6 +696,13 @@ impl Printer {
 
     /// G28: home the given axes (all if none), in X, Y, Z order.
     pub fn home(&mut self, axes: &[usize]) -> PResult<()> {
+        self.pc_homing(true);
+        let r = self.home_axes(axes);
+        self.pc_homing(false);
+        r
+    }
+
+    fn home_axes(&mut self, axes: &[usize]) -> PResult<()> {
         for &axis in axes {
             let r = &self.rails[axis];
             let mut homepos = [None; 4];

@@ -292,7 +292,7 @@ impl Printer {
         Ok(r?.bytes("read").to_vec())
     }
 
-    fn tmc_reg_read(&mut self, d: usize, reg: &str) -> PResult<u32> {
+    pub(crate) fn tmc_reg_read(&mut self, d: usize, reg: &str) -> PResult<u32> {
         let addr = tmc_regs::reg_addr(reg).ok_or_else(|| format!("unknown TMC register {reg}"))?;
         let (u, a) = (self.tmc.drivers[d].uart, self.tmc.drivers[d].addr);
         for _ in 0..5 {

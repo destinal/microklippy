@@ -639,6 +639,18 @@ impl MotionCore {
                 }
                 self.update_kin_flush_delay();
             }
+            ToMotion::SetPhase { stepper, filter, max_error_ticks } => {
+                let s = &mut self.steppers[stepper];
+                s.kin.phase = filter;
+                s.sc.set_max_error(max_error_ticks);
+            }
+            ToMotion::PhaseMute { mute } => {
+                for s in self.steppers.iter_mut() {
+                    if let Some(f) = s.kin.phase.as_mut() {
+                        f.mute = mute;
+                    }
+                }
+            }
             ToMotion::SetPressureAdvance { pa, smooth_time } => {
                 let hst = if pa != 0.0 { 0.5 * smooth_time } else { 0.0 };
                 for s in self.steppers.iter_mut().filter(|s| s.is_extruder()) {
@@ -708,6 +720,7 @@ impl MotionCore {
                     st.commanded_pos = s.kin.commanded_pos();
                     st.mcu_pos = s.mcu_position();
                     st.past_mcu_pos = s.sc.find_past_position(clock);
+                    st.origin = -s.mcu_position_offset;
                 }
                 self.send_up(FromMotion::Reply { token, state: st });
             }
@@ -842,6 +855,12 @@ impl MotionCore {
             &self.trapq
         };
         let s = &mut self.steppers[i];
+        // phase correction: the electrical angle's origin is where the board's step count is 0
+        // (homing and SET_KINEMATIC_POSITION move it)
+        let origin = -s.mcu_position_offset;
+        if let Some(f) = s.kin.phase.as_mut() {
+            f.origin = origin;
+        }
         if let Err(e) = s.kin.generate(tq, flush_time, &mut s.sc) {
             let _ = self
                 .tx

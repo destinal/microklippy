@@ -122,6 +122,16 @@ impl StepCompress {
         }
     }
 
+    /// The compression tolerance from now on (clock ticks a step may be early): Klipper's
+    /// stepcompress_fill() with another max_error (phase correction keeps its steps within 2 us).
+    pub fn set_max_error(&mut self, max_error: u32) {
+        self.max_error = max_error;
+    }
+
+    pub fn max_error(&self) -> u32 {
+        self.max_error
+    }
+
     pub fn set_invert_sdir(&mut self, invert: bool) {
         if invert != self.invert_sdir {
             self.invert_sdir = invert;

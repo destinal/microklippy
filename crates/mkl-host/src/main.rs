@@ -30,6 +30,7 @@ mod objects;
 mod port;
 mod printer;
 mod shaper_calibrate;
+mod phase_correction;
 mod pid_calibrate;
 mod probe;
 mod prtouch;
@@ -314,6 +315,8 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         p.setup_motion();
         p.tmc_connect();
         p.query_stepper_positions()?;
+        // phase_correction: its motors' drivers, its profile
+        p.phase_correction_connect()?;
         // bed_mesh's klippy:connect
         p.bed_mesh_connect()?;
         Ok(())
