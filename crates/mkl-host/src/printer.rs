@@ -562,7 +562,8 @@ impl Printer {
                     self.handle_fan_status(*board, msg);
                     None
                 }
-                "adxl345_data" => {
+                // (Klipper v0.14's bulk sensors report sensor_bulk_data)
+                "adxl345_data" | "sensor_bulk_data" => {
                     let (b, mm) = (*board, msg.clone());
                     self.adxl345_data(b, &mm);
                     None
@@ -1863,11 +1864,17 @@ impl Printer {
                 self.check_restart(mcu, "CRC mismatch")?;
                 return Err(self.cx("key296", &format!("MCU '{name}' CRC does not match config"), &[&name], None));
             }
+            // (Klipper v0.14's query_adxl345 has no clock: the bulk sensor form)
+            let bulk_adxl = self.mcus[mcu]
+                .dict
+                .commands
+                .get("query_adxl345")
+                .is_some_and(|c| !c.params.iter().any(|p| p.name == "clock"));
             let cmds: Vec<String> = self.mcus[mcu]
                 .restart_cmds
                 .iter()
                 .chain(self.mcus[mcu].init_cmds.iter())
-                .cloned()
+                .map(|c| if bulk_adxl && c.starts_with("query_adxl345 ") { c.replace(" clock=0", "") } else { c.clone() })
                 .collect();
             for c in &cmds {
                 self.send_config_text(mcu, c)?;
