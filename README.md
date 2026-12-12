@@ -164,6 +164,10 @@ Klipper's form built into microklippy (feature `pa-absolute-form`): 3049
 against 3151 instructions a step at PA 0.04, and 1701 against 1937 at
 PA 0.4.
 
+`docs/hardware-targets.md` turns these figures into a guide to the
+hardware: which microcontrollers and Linux chips microklippy can run on,
+what printers each can drive, and what has been measured so far.
+
 ## Design
 
 - **Time** is a 64-bit count of a fixed host tick (one nanosecond). Each
