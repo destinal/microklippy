@@ -1963,7 +1963,7 @@ impl Printer {
             let bm = self.bed_mesh.as_ref().ok_or("prtouch needs [bed_mesh]")?;
             (
                 bm.bmc.mesh_config.x_count.max(1) as usize,
-                bm.bmc.probe_helper.probe_points.len(),
+                bm.bmc.probe_mgr.probe_helper.probe_points.len(),
             )
         };
         self.wait_moves();

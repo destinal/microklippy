@@ -78,7 +78,13 @@ pub struct Script {
     pub reply: Option<(u64, Value)>,
     /// The delayed_gcode whose timer queued it.
     pub delayed: Option<usize>,
+    /// An endpoint's work that holds the mutex (`with gcode.get_mutex()`), run instead of the
+    /// text; its result is the answer.
+    pub call: Option<(MutexCall, Value)>,
 }
+
+/// An endpoint's work under the G-code mutex, with its argument.
+pub type MutexCall = fn(&mut Printer, &Value) -> PResult<Value>;
 
 pub struct Subscription {
     pub client: u64,
@@ -311,6 +317,17 @@ impl Printer {
             text,
             reply,
             delayed: None,
+            call: None,
+        });
+    }
+
+    /// Queues an endpoint's work to run once the G-code mutex is free; its result answers.
+    pub fn queue_call(&mut self, f: MutexCall, arg: Value, reply: (u64, Value)) {
+        self.kx.pending.push_back(Script {
+            text: String::new(),
+            reply: Some(reply),
+            delayed: None,
+            call: Some((f, arg)),
         });
     }
 
@@ -320,6 +337,7 @@ impl Printer {
             text,
             reply: None,
             delayed: Some(i),
+            call: None,
         });
     }
 
@@ -332,7 +350,10 @@ impl Printer {
             return false;
         };
         self.kx.mutex_held += 1;
-        let r = self.run_script(&s.text);
+        let r = match &s.call {
+            Some((f, arg)) => f(self, arg),
+            None => self.run_script(&s.text).map(|()| dict(vec![])),
+        };
         self.kx.mutex_held -= 1;
         if let Some(i) = s.delayed {
             if let Err(e) = &r {
@@ -342,7 +363,7 @@ impl Printer {
         }
         if let Some((client, id)) = s.reply {
             match r {
-                Ok(()) => self.api_send_result(client, &id, dict(vec![])),
+                Ok(v) => self.api_send_result(client, &id, v),
                 Err(e) => self.api_send_error(client, &id, &e),
             }
         }
@@ -539,6 +560,10 @@ impl Printer {
                     ("status", status),
                 ])))
             }
+            // bed_mesh's (mainline; not in Klipper v0.11: creality)
+            "bed_mesh/dump_mesh" if self.bed_mesh.is_some() && !self.profile.creality => {
+                self.bed_mesh_dump_request(client, id, params)
+            }
             _ => match self.vendor_endpoint(client, id, method, params)? {
                 // answered later (a script waiting for the G-code mutex)
                 Some(Value::Undefined) => Ok(None),
@@ -571,6 +596,9 @@ impl Printer {
         .iter()
         .map(|s| s.to_string())
         .collect();
+        if self.bed_mesh.is_some() && !self.profile.creality {
+            v.push("bed_mesh/dump_mesh".to_string());
+        }
         v.extend(self.vendor_endpoint_names());
         v
     }
