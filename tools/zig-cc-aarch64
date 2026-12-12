@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+# Linker for the target aarch64-unknown-linux-musl (tools/build-aarch64.sh): zig's clang with
+# its own musl. rustc names musl's start files from its self-contained folder, which a
+# -Z build-std toolchain doesn't have: they're left out here, and zig adds its own. A static
+# PIE is linked as a plain static program.
+import os, sys
+
+drop = {"rcrt1.o", "crt1.o", "crti.o", "crtbeginS.o", "crtendS.o", "crtbegin.o", "crtend.o", "crtn.o",
+        "-nostartfiles"}
+args = []
+for a in sys.argv[1:]:
+    if a in drop:
+        continue
+    if a == "-static-pie":
+        a = "-static"
+    args.append(a)
+os.execvp("zig", ["zig", "cc", "-target", "aarch64-linux-musl"] + args)
