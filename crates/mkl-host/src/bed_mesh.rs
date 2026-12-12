@@ -2248,6 +2248,20 @@ impl Printer {
         }
     }
 
+    /// The Z that move() adds to the G-code position (x, y, z): the mesh at (x, y), faded by z,
+    /// or the fade target where there is no mesh or the fade is complete. 0 without [bed_mesh].
+    /// (Not in Klippy: used by the power-loss resume, which has to declare a raw Z.)
+    pub fn bed_mesh_z_adjust(&self, x: f64, y: f64, z: f64) -> f64 {
+        let Some(bm) = self.bed_mesh.as_ref() else {
+            return 0.;
+        };
+        let factor = bm.get_z_factor(z);
+        match &bm.z_mesh {
+            Some(m) if factor != 0. => factor * (m.borrow().calc_z(x, y) - bm.fade_target) + bm.fade_target,
+            _ => bm.fade_target,
+        }
+    }
+
     /// move(): gcode_move's move_with_transform.
     pub fn bed_mesh_move(&mut self, newpos: [Pos; 4], speed: f64) -> PResult<()> {
         let np = newpos.map(pos_mm);
@@ -3520,6 +3534,33 @@ mod tests {
             p.bed_mesh_connect().unwrap();
             assert_eq!(p.bm().z_mesh.is_some(), loaded, "{profile}");
             assert_eq!(status_name(&p), if loaded { "default" } else { "" });
+        }
+    }
+
+    /// The power-loss resume declares raw Z = G-code Z + bed_mesh_z_adjust(): get_position()
+    /// must take that raw Z back to the same G-code Z, with the fade too.
+    #[test]
+    fn z_adjust_is_what_get_position_takes_off() {
+        let cfg = CFG_STORED.replace("probe_count: 3,3\n", "probe_count: 3,3\nfade_start: 1\nfade_end: 10\n");
+        for profile in ["creality-k1/1.3.3", "creality-nebula/1.1.0"] {
+            let mut p = test_printer(&cfg, profile);
+            p.load_bed_mesh("bed_mesh").unwrap();
+            assert_eq!(p.bed_mesh_z_adjust(20., 20., 1.), 0.);
+            p.pmgr_load_profile("default").unwrap();
+            assert!(close(p.bm().fade_target, 0.2));
+            for (x, y, z, adj) in [
+                (10., 20., 1.0, 0.1),
+                (30., 20., 0.4, 0.3),
+                (25., 12., 1.0, 0.25),
+                (30., 20., 5.5, 0.25),
+                (30., 20., 12., 0.2),
+            ] {
+                let a = p.bed_mesh_z_adjust(x, y, z);
+                assert!((a - adj).abs() < 1e-9, "({x}, {y}, {z}): {a}");
+                p.th.commanded_pos = [x, y, z + a, 0.].map(mm64_to_pos);
+                let g = pos_mm(p.bed_mesh_get_position()[2]);
+                assert!((g - z).abs() < 1e-6, "({x}, {y}, {z}): {g}");
+            }
         }
     }
 

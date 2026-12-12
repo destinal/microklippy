@@ -1111,11 +1111,18 @@ impl Printer {
             .unwrap_or(0.);
         let x = self.gm.last_position[0];
         let y = self.gm.last_position[1];
-        let z = state_last[2] + safe_z + z_safe_pause + if ke { z_toolhead_moved } else { 0. };
+        // Stock sets the raw Z to the saved G-code Z plus the lifts, without the mesh. While
+        // printing, the raw Z was the G-code Z plus the mesh's correction, so the move back down
+        // (through the mesh) added the correction a second time: the print went on higher (or,
+        // with a negative mesh, lower) by the mesh's height there. Here the raw Z includes the
+        // correction at the saved X/Y and the layer's Z, so the move down lands on the layer.
+        let mesh_z = self.bed_mesh_z_adjust(state_last[0], state_last[1], state_last[2]);
+        let z = state_last[2] + mesh_z + safe_z + z_safe_pause + if ke { z_toolhead_moved } else { 0. };
         let e = self.gm.last_position[3];
         klog!(
-            "power_loss cmd_CX_RESTORE_GCODE_STATE toolhead.set_position z:{}",
-            py_float(z)
+            "power_loss cmd_CX_RESTORE_GCODE_STATE toolhead.set_position z:{} (mesh {})",
+            py_float(z),
+            py_float(mesh_z)
         );
         self.set_position([x, y, mm64_to_pos(z), e], &[2]);
         self.reset_last_position();
