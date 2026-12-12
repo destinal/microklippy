@@ -54,18 +54,35 @@ pub fn invalid_score(mesh_max: [f64; 2]) -> f64 {
 }
 
 /// Steps 2-4 of section 6.2: the outlier clamp, then the high-pass and low-pass filters.
-pub fn filter(raw: &[f64], hftr_cut: f64, lftr_k1: f64, acq_ms: f64) -> Vec<f64> {
+/// `despike`: the Nebula Pad build's (pr_version 307, KE spec section 7) 3-sample de-spike
+/// instead of the clamp.
+pub fn filter(raw: &[f64], hftr_cut: f64, lftr_k1: f64, acq_ms: f64, despike: bool) -> Vec<f64> {
     let n = raw.len();
     if n == 0 {
         return Vec::new();
     }
     let mut d = raw.to_vec();
-    let mean = d.iter().sum::<f64>() / n as f64;
-    let std = (d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n as f64).sqrt();
-    // the last two samples are never clamped; j=0 takes the last sample (Python's d[-1])
-    for j in 0..n.saturating_sub(2) {
-        if std > 0. && (d[j] - mean).abs() / std > 2. {
-            d[j] = if j == 0 { d[n - 1] } else { d[j - 1] };
+    if despike {
+        // in place and in order: each sample takes the smallest in magnitude of itself and the
+        // next two; the last two are left alone
+        for i in 0..n.saturating_sub(2) {
+            let d3 = [d[i].abs(), d[i + 1].abs(), d[i + 2].abs()];
+            let mut k = 0;
+            for j in 1..3 {
+                if d3[j] < d3[k] {
+                    k = j;
+                }
+            }
+            d[i] = d[i + k];
+        }
+    } else {
+        let mean = d.iter().sum::<f64>() / n as f64;
+        let std = (d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n as f64).sqrt();
+        // the last two samples are never clamped; j=0 takes the last sample (Python's d[-1])
+        for j in 0..n.saturating_sub(2) {
+            if std > 0. && (d[j] - mean).abs() / std > 2. {
+                d[j] = if j == 0 { d[n - 1] } else { d[j - 1] };
+            }
         }
     }
     let rc = 1. / (2. * PI * hftr_cut);
@@ -160,6 +177,8 @@ pub struct CalInput<'a> {
     pub lftr_k1: f64,
     pub acq_ms: f64,
     pub max_buf_len: usize,
+    /// the Nebula Pad build's de-spike instead of the outlier clamp
+    pub despike: bool,
 }
 
 /// cal_tri_data() for one channel.
@@ -168,7 +187,7 @@ pub fn channel(inp: &CalInput, ch: usize) -> ChanResult {
     let pres_t: Vec<f64> = inp.pres_res.iter().map(|p| p.tick - inp.pres_tri_time).collect();
     let step_t: Vec<f64> = inp.step_res.iter().map(|s| s.tick - inp.step_tri_time).collect();
     let step_d: Vec<f64> = inp.step_res.iter().map(|s| s.step).collect();
-    let filtered = filter(&raw, inp.hftr_cut, inp.lftr_k1, inp.acq_ms);
+    let filtered = filter(&raw, inp.hftr_cut, inp.lftr_k1, inp.acq_ms, inp.despike);
     let pres_tri_index = knee(&filtered);
     let pres_tri_tick = pres_t.get(pres_tri_index).copied().unwrap_or(0.);
     let (step_tri_index, tri_step, step_tri_tick) = if step_t.is_empty() {
@@ -217,7 +236,7 @@ mod tests {
 
     #[test]
     fn bench_touch_c_g28() {
-        let f = filter(&CH1, 10., 0.85, 12.);
+        let f = filter(&CH1, 10., 0.85, 12., false);
         for (a, b) in f.iter().zip(CH1_FILTERED.iter()) {
             assert_eq!(format!("{a:.0}"), format!("{b:.0}"));
         }
@@ -343,6 +362,7 @@ mod tests {
                             lftr_k1: 0.85,
                             acq_ms: 12.,
                             max_buf_len: 32,
+                            despike: false,
                         };
                         let r = channel(&inp, ch);
                         let f_ok = r
@@ -377,6 +397,25 @@ mod tests {
         eprintln!("channel runs {runs_ok}/{runs}, touches {touches_ok}/{touches}");
         assert_eq!(runs, runs_ok);
         assert_eq!(touches, touches_ok);
+    }
+
+    /// The KE's first gauge touch of bench C-zauto (mkspec3): the raw samples stock logged as
+    /// [PRES_CH0] and its [CAL_TRI_DATA_FILTER_CH0] waveform, knee at 28.
+    #[test]
+    fn ke_despike_bench_c_zauto() {
+        let raw = [
+            35., -21., -16., 30., -3., 39., 1., -15., 17., 36., 25., 37., 1., 33., 8., 26., -3., 27., 15., -12., -8., 4., -20.,
+            -11., 14., 2., 35., 23., -14., 2230., 4517., 7105.,
+        ];
+        let logged = [
+            0., 0., 6., 5., 5., 3., 2., -7., 10., 12., -4., -4., -2., 2., -4., -3., -2., -5., -2., 5., 4., 2., -6., 2., 2., 1.,
+            -7., -5., -3., 1086., 1890., 2523.,
+        ];
+        let f = filter(&raw, 10., 0.85, 12., true);
+        for (i, (a, b)) in f.iter().zip(logged.iter()).enumerate() {
+            assert!((a - b).abs() <= 1., "sample {i}: {a} vs {b}");
+        }
+        assert_eq!(knee(&f), 28);
     }
 
     #[test]

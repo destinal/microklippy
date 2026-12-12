@@ -55,26 +55,52 @@ impl Printer {
     pub fn load_exclude_object(&mut self) -> PResult<()> {
         self.exclude = Some(Box::default());
         self.obj.has_exclude_object = true;
-        self.register_command("EXCLUDE_OBJECT_START", cmd_start, false, Some("Marks the beginning the current object as labeled"))?;
+        self.register_command(
+            "EXCLUDE_OBJECT_START",
+            cmd_start,
+            false,
+            Some("Marks the beginning the current object as labeled"),
+        )?;
         self.register_command("EXCLUDE_OBJECT_END", cmd_end, false, Some("Marks the end the current object"))?;
-        self.register_command("EXCLUDE_OBJECT", cmd_exclude, false, Some("Cancel moves inside a specified objects"))?;
-        self.register_command("EXCLUDE_OBJECT_DEFINE", cmd_define, false, Some("Provides a summary of an object"))?;
-        self.register_command("EXCLUDE_OBJECT_RESET", |p, _| {
-            if p.exclude.as_ref().is_some_and(|e| !e.objects.is_empty()) {
-                p.run_script("M400")?;
-                p.run_script("EXCLUDE_OBJECT_DEFINE RESET=1")?;
-                p.run_script("M400")?;
-            }
-            Ok(())
-        }, false, None)?;
+        self.register_command(
+            "EXCLUDE_OBJECT",
+            cmd_exclude,
+            false,
+            Some("Cancel moves inside a specified objects"),
+        )?;
+        self.register_command(
+            "EXCLUDE_OBJECT_DEFINE",
+            cmd_define,
+            false,
+            Some("Provides a summary of an object"),
+        )?;
+        self.register_command(
+            "EXCLUDE_OBJECT_RESET",
+            |p, _| {
+                if p.exclude.as_ref().is_some_and(|e| !e.objects.is_empty()) {
+                    p.run_script("M400")?;
+                    p.run_script("EXCLUDE_OBJECT_DEFINE RESET=1")?;
+                    p.run_script("M400")?;
+                }
+                Ok(())
+            },
+            false,
+            None,
+        )?;
         Ok(())
     }
 
     pub fn exclude_object_status(&self) -> Option<Value> {
         let e = self.exclude.as_ref()?;
         Some(Value::dict(vec![
-            ("objects", Value::from(e.objects.iter().map(|o| o.to_value()).collect::<Vec<_>>())),
-            ("excluded_objects", Value::from(e.excluded.iter().map(|s| Value::from(s.as_str())).collect::<Vec<_>>())),
+            (
+                "objects",
+                Value::from(e.objects.iter().map(|o| o.to_value()).collect::<Vec<_>>()),
+            ),
+            (
+                "excluded_objects",
+                Value::from(e.excluded.iter().map(|s| Value::from(s.as_str())).collect::<Vec<_>>()),
+            ),
             ("current_object", e.current.as_deref().map(Value::from).unwrap_or(Value::None)),
         ]))
     }
@@ -154,7 +180,8 @@ impl Printer {
         } else {
             if e.in_excluded_region {
                 e.in_excluded_region = false;
-                e.extruder_adj = e.max_position_excluded - e.last_position_excluded[3]
+                e.extruder_adj = e.max_position_excluded
+                    - e.last_position_excluded[3]
                     - (e.max_position_extruded - e.last_position_extruded[3]);
             }
             Some(e.normal_move(newpos))
@@ -171,7 +198,9 @@ impl ExcludeObject {
         self.last_position_extruded = newpos;
         self.max_position_extruded = self.max_position_extruded.max(newpos[3]);
         let o = &mut self.offsets;
-        if (o[0] != 0 || o[1] != 0) && (newpos[0] != self.last_position_excluded[0] || newpos[1] != self.last_position_excluded[1]) {
+        if (o[0] != 0 || o[1] != 0)
+            && (newpos[0] != self.last_position_excluded[0] || newpos[1] != self.last_position_excluded[1])
+        {
             o[0] = 0;
             o[1] = 0;
             o[2] = 0;
@@ -213,7 +242,10 @@ fn cmd_start(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let name = g.get(p, "NAME", None)?.to_uppercase();
     let e = p.exclude.as_mut().unwrap();
     if !e.objects.iter().any(|o| o.name == name) {
-        e.add(ObjDef { name: name.clone(), params: Vec::new() });
+        e.add(ObjDef {
+            name: name.clone(),
+            params: Vec::new(),
+        });
     }
     e.current = Some(name);
     Ok(())
@@ -247,7 +279,10 @@ fn cmd_exclude(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let name = g.get(p, "NAME", Some(""))?.to_uppercase();
     let cur = p.exclude.as_ref().unwrap().current.clone();
     if cur.as_deref() == Some(name.as_str()) {
-        let m = format!("Forbidden EXCLUDE_OBJECT current_print_object:{}", cur.as_deref().unwrap_or("None"));
+        let m = format!(
+            "Forbidden EXCLUDE_OBJECT current_print_object:{}",
+            cur.as_deref().unwrap_or("None")
+        );
         p.respond_info(&m, true);
         return Ok(());
     }
@@ -334,11 +369,18 @@ pub fn record_exclude_object_info(line: &str) {
     if !std::path::Path::new(&path).exists() {
         let _ = std::fs::write(&path, r#"{"EXCLUDE_OBJECT_DEFINE": [], "EXCLUDE_OBJECT": []}"#);
     }
-    let Some(mut j) = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else {
+    let Some(mut j) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    else {
         klog!("record_exclude_object_info error: unreadable {path}");
         return;
     };
-    let key = if line.starts_with("EXCLUDE_OBJECT_DEFINE") { "EXCLUDE_OBJECT_DEFINE" } else { "EXCLUDE_OBJECT" };
+    let key = if line.starts_with("EXCLUDE_OBJECT_DEFINE") {
+        "EXCLUDE_OBJECT_DEFINE"
+    } else {
+        "EXCLUDE_OBJECT"
+    };
     if let Some(a) = j.get_mut(key).and_then(|a| a.as_array_mut()) {
         let l = serde_json::Value::String(line.to_string());
         if !a.contains(&l) {

@@ -88,7 +88,9 @@ impl Printer {
         for (i, &s) in steppers.iter().enumerate() {
             let mcu = self.steppers[s].mcu;
             for _ in 0..50 {
-                let Ok(m) = self.query_text(mcu, "get_clock", "clock", None) else { break };
+                let Ok(m) = self.query_text(mcu, "get_clock", "clock", None) else {
+                    break;
+                };
                 let now = self.clock32_to_clock64(mcu, m.int("clock") as u32);
                 if now >= min_clock[i] {
                     break;

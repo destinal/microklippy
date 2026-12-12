@@ -164,9 +164,15 @@ impl HeaterCtl {
 
     pub fn check_busy(&self, target: f64) -> bool {
         match &self.control {
-            Control::BangBang { max_delta, .. } | Control::CxWatermark { max_delta, .. } => self.smoothed_temp < target - max_delta,
+            Control::BangBang { max_delta, .. } | Control::CxWatermark { max_delta, .. } => {
+                self.smoothed_temp < target - max_delta
+            }
             Control::Pid { prev_temp_deriv, .. } => {
-                let (d, sl) = if self.creality { (CX_PID_SETTLE_DELTA, CX_PID_SETTLE_SLOPE) } else { (PID_SETTLE_DELTA, PID_SETTLE_SLOPE) };
+                let (d, sl) = if self.creality {
+                    (CX_PID_SETTLE_DELTA, CX_PID_SETTLE_SLOPE)
+                } else {
+                    (PID_SETTLE_DELTA, PID_SETTLE_SLOPE)
+                };
                 (target - self.smoothed_temp).abs() > d || prev_temp_deriv.abs() > sl
             }
             Control::AutoTune(a) => a.check_busy(),

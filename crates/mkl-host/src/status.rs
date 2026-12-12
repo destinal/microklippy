@@ -36,7 +36,13 @@ impl Object for Coord {
     }
     fn repr(&self) -> String {
         let f = mkl_jinja::pyfmt::float_repr;
-        format!("Coord(x={}, y={}, z={}, e={})", f(self.0[0]), f(self.0[1]), f(self.0[2]), f(self.0[3]))
+        format!(
+            "Coord(x={}, y={}, z={}, e={})",
+            f(self.0[0]),
+            f(self.0[1]),
+            f(self.0[2]),
+            f(self.0[3])
+        )
     }
     fn items(&self) -> Option<Vec<Value>> {
         Some(self.0.iter().map(|v| Value::Float(*v)).collect())
@@ -67,7 +73,10 @@ impl Printer {
         match name {
             "webhooks" => {
                 let (msg, st) = self.state_message();
-                return Some(dict(vec![("state", Value::from(st.name())), ("state_message", Value::from(msg))]));
+                return Some(dict(vec![
+                    ("state", Value::from(st.name())),
+                    ("state_message", Value::from(msg)),
+                ]));
             }
             "configfile" => {
                 // the same value while no new option has been read (Klippy keeps it built)
@@ -159,10 +168,16 @@ impl Printer {
             }
             "query_endstops" => return Some(dict(vec![("last_query", dict(vec![]))])),
             "custom_macro" => return self.custom_macro_status(),
+            "z_compensate" if self.z_compensate.is_some() => {
+                let n = self.z_compensate_status().unwrap_or(0);
+                return Some(dict(vec![("auto_alignment_status", Value::Int(n))]));
+            }
+            // the Nebula build has no get_status: an empty object
+            "prtouch_v2" if self.prtouch.as_ref().is_some_and(|p| p.ke) => return Some(dict(vec![])),
             // until stage 3 ports them: the state of a printer that has not probed (as stock
             // Klippy reports it then)
             "probe" if self.probe.is_some() => return self.probe_status(),
-            "probe" if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") => {
+            "probe" if (self.prtouch_handover() || self.cfg.has_section("probe") || self.cfg.has_section("bltouch")) => {
                 return Some(dict(vec![
                     ("last_query", Value::Bool(false)),
                     ("last_z_result", Value::Float(0.)),
@@ -170,7 +185,7 @@ impl Printer {
                 ]))
             }
             "manual_probe" if self.manual_probe.is_some() => return self.manual_probe_status(),
-            "manual_probe" if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") => {
+            "manual_probe" if (self.prtouch_handover() || self.cfg.has_section("probe") || self.cfg.has_section("bltouch")) => {
                 return Some(dict(vec![
                     ("is_active", Value::Bool(false)),
                     ("z_position", Value::None),
@@ -191,7 +206,11 @@ impl Printer {
                 .constants
                 .iter()
                 .map(|(k, v)| {
-                    let val = v.parse::<i64>().map(Value::Int).or_else(|_| v.parse::<f64>().map(Value::Float)).unwrap_or_else(|_| Value::from(v.trim_matches('"')));
+                    let val = v
+                        .parse::<i64>()
+                        .map(Value::Int)
+                        .or_else(|_| v.parse::<f64>().map(Value::Float))
+                        .unwrap_or_else(|_| Value::from(v.trim_matches('"')));
                     (k.as_str(), val)
                 })
                 .collect();
@@ -218,7 +237,7 @@ impl Printer {
             }
             return Some(dict(items));
         }
-        if name.starts_with("tmc2209 ") {
+        if name.starts_with("tmc2209 ") || name.starts_with("tmc2208 ") {
             return self.tmc_status(name);
         }
         if name.starts_with("gcode_macro ") {
@@ -241,6 +260,12 @@ impl Printer {
         if self.cr.custom_macro.is_some() {
             v.push("custom_macro".into());
         }
+        if self.prtouch.as_ref().is_some_and(|p| p.ke) {
+            v.push("prtouch_v2".into());
+        }
+        if self.z_compensate.is_some() {
+            v.push("z_compensate".into());
+        }
         v.extend(self.objects_names());
         v.push("heaters".into());
         for h in &self.heaters {
@@ -249,7 +274,7 @@ impl Printer {
         for n in ["gcode_move", "toolhead", "motion_report", "system_stats", "query_endstops"] {
             v.push(n.into());
         }
-        if self.cfg.has_section("prtouch_v2") || self.cfg.has_section("probe") {
+        if (self.prtouch_handover() || self.cfg.has_section("probe") || self.cfg.has_section("bltouch")) {
             v.push("probe".into());
             v.push("manual_probe".into());
         }
@@ -294,7 +319,10 @@ impl Printer {
                     self.cfg_pending
                         .iter()
                         .map(|(s, o)| {
-                            let opts = o.iter().map(|(k, v)| (Value::from(k.as_str()), Value::from(v.as_str()))).collect();
+                            let opts = o
+                                .iter()
+                                .map(|(k, v)| (Value::from(k.as_str()), Value::from(v.as_str())))
+                                .collect();
                             (Value::from(s.as_str()), Value::Dict(Rc::new(opts)))
                         })
                         .collect(),

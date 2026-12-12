@@ -51,7 +51,7 @@ impl Printer {
         if axes.is_empty() {
             axes = vec![0, 1, 2];
         }
-        if self.profile.creality && self.cfg.has_section("prtouch_v2") {
+        if self.prtouch_handover() {
             for a in axes {
                 if a < 2 {
                     self.home(&[a])?;
@@ -148,7 +148,12 @@ pub fn cmd_g28(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let mut names = BTreeMap::new();
     names.insert(
         "params".to_string(),
-        mkl_jinja::Value::dict(g.params.iter().map(|(k, v)| (k.as_str(), mkl_jinja::Value::from(v.as_str()))).collect()),
+        mkl_jinja::Value::dict(
+            g.params
+                .iter()
+                .map(|(k, v)| (k.as_str(), mkl_jinja::Value::from(v.as_str())))
+                .collect(),
+        ),
     );
     p.homing_override.as_mut().unwrap().in_script = true;
     let r = p.render_template(tmpl, names).and_then(|s| p.run_script(&s));

@@ -7,8 +7,8 @@
 // <arksine.code@gmail.com>), GPLv3.
 
 use crate::msgs::{ApiEvent, FromMotion};
-use mkl_jinja::value::Value;
 use mkl_jinja::pyfmt::float_repr;
+use mkl_jinja::value::Value;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -254,7 +254,10 @@ mod tests {
         let v = dict(vec![
             ("a", Value::Float(1.0)),
             ("b", Value::from("é\n")),
-            ("c", Value::List(std::rc::Rc::new(vec![Value::None, Value::Bool(true), Value::Float(1e-5)]))),
+            (
+                "c",
+                Value::List(std::rc::Rc::new(vec![Value::None, Value::Bool(true), Value::Float(1e-5)])),
+            ),
         ]);
         assert_eq!(to_json(&v), "{\"a\":1.0,\"b\":\"\\u00e9\\n\",\"c\":[null,true,1e-05]}");
     }

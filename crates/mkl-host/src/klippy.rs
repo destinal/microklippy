@@ -131,7 +131,8 @@ impl Printer {
         if self.profile.creality {
             r#"{"code":"key3", "msg":"Printer is not ready The klippy host software is attempting to connect.  Please retry in a few moments."}"#.to_string()
         } else {
-            "Printer is not ready\nThe klippy host software is attempting to connect.  Please\nretry in a few moments.\n".to_string()
+            "Printer is not ready\nThe klippy host software is attempting to connect.  Please\nretry in a few moments.\n"
+                .to_string()
         }
     }
 
@@ -178,7 +179,11 @@ impl Printer {
     /// An MCU connection error (klippy.py: message_mcu_connect_error).
     pub fn mcu_connect_error_state(&mut self, e: &str) {
         let hint = "\n\nOnce the underlying issue is corrected, use the\n\"FIRMWARE_RESTART\" command to reset the firmware, reload the\nconfig, and restart the host software.\nError configuring printer\n";
-        let hint = if self.profile.creality { self.message_firmware_restart().to_string() } else { hint.to_string() };
+        let hint = if self.profile.creality {
+            self.message_firmware_restart().to_string()
+        } else {
+            hint.to_string()
+        };
         let msg = if self.profile.creality {
             if e.contains("\"msg\"") {
                 e.to_string()
@@ -193,6 +198,16 @@ impl Printer {
 
     /// klippy.py's invoke_shutdown().
     pub fn invoke_shutdown(&mut self, msg: &str) {
+        self.invoke_shutdown_echo(msg, true);
+    }
+
+    /// invoke_shutdown() from inside a command that then fails with the same text (prtouch's
+    /// errors on the Nebula line): its "!!" line comes from the command's error alone, as on stock.
+    pub fn invoke_shutdown_quiet(&mut self, msg: &str) {
+        self.invoke_shutdown_echo(msg, false);
+    }
+
+    fn invoke_shutdown_echo(&mut self, msg: &str, echo: bool) {
         if self.kx.state == State::Shutdown {
             return;
         }
@@ -201,7 +216,10 @@ impl Printer {
             if msg.contains('{') {
                 msg.to_string()
             } else {
-                format!("{{\"code\":\"key1\", \"msg\":\"{msg}{}\"}}", self.message_shutdown().replace('"', "'"))
+                format!(
+                    "{{\"code\":\"key1\", \"msg\":\"{msg}{}\"}}",
+                    self.message_shutdown().replace('"', "'")
+                )
             }
         } else {
             format!("{msg}{}", self.message_shutdown())
@@ -223,7 +241,9 @@ impl Printer {
             self.heaters[h].target = 0.;
         }
         self.respond_info(&format!("Klipper state: {}", "Shutdown"), false);
-        self.gcode_respond_raw(&format!("!! {}", result.lines().next().unwrap_or("")));
+        if echo {
+            self.gcode_respond_raw(&format!("!! {}", result.lines().next().unwrap_or("")));
+        }
     }
 
     pub fn request_exit(&mut self, r: ExitReason) {
@@ -256,7 +276,13 @@ impl Printer {
     }
 
     pub fn next_timer(&self) -> u64 {
-        self.kx.timers.iter().filter(|t| !t.running).map(|t| t.when).min().unwrap_or(NEVER)
+        self.kx
+            .timers
+            .iter()
+            .filter(|t| !t.running)
+            .map(|t| t.when)
+            .min()
+            .unwrap_or(NEVER)
     }
 
     /// Runs the timers that are due (a timer that is running is not entered again).
@@ -281,7 +307,11 @@ impl Printer {
 
     /// Queues a script to run once the G-code mutex is free (gcode.run_script()).
     pub fn queue_script(&mut self, text: String, reply: Option<(u64, Value)>) {
-        self.kx.pending.push_back(Script { text, reply, delayed: None });
+        self.kx.pending.push_back(Script {
+            text,
+            reply,
+            delayed: None,
+        });
     }
 
     /// A delayed_gcode's script (its timer has fired; it repeats if the script asks).
@@ -363,7 +393,10 @@ impl Printer {
                 klog!("webhooks: error decoding request from client {client}: {why}");
                 let msg = dict(vec![
                     ("id", Value::None),
-                    ("error", dict(vec![("error", Value::from("ValueError")), ("message", Value::from(why))])),
+                    (
+                        "error",
+                        dict(vec![("error", Value::from("ValueError")), ("message", Value::from(why))]),
+                    ),
                 ]);
                 self.api_send(client, &msg);
             }
@@ -677,7 +710,12 @@ impl Printer {
             return Err(self.cx("key185", &format!("Remote method '{method}' not registered"), &[method], None));
         };
         if !self.kx.clients.contains_key(&client) {
-            return Err(self.cx("key186", &format!("No active connections for method '{method}'"), &[method], None));
+            return Err(self.cx(
+                "key186",
+                &format!("No active connections for method '{method}'"),
+                &[method],
+                None,
+            ));
         }
         let mut m = template;
         if !matches!(m, Value::Dict(_)) {
@@ -707,7 +745,9 @@ impl Printer {
             if self.sd_work() {
                 continue;
             }
-            let _ = self.wait_for(ms(100), |p, _| (p.kx.exit.is_some() || !p.kx.pending.is_empty()).then_some(()));
+            let _ = self.wait_for(ms(100), |p, _| {
+                (p.kx.exit.is_some() || !p.kx.pending.is_empty()).then_some(())
+            });
         }
         self.kx.exit.unwrap_or(ExitReason::Exit)
     }
@@ -733,7 +773,13 @@ pub fn py_json_dumps(v: &serde_json::Value) -> String {
         serde_json::Value::Object(o) => {
             let parts: Vec<String> = o
                 .iter()
-                .map(|(k, v)| format!("{}: {}", py_json_dumps(&serde_json::Value::String(k.clone())), py_json_dumps(v)))
+                .map(|(k, v)| {
+                    format!(
+                        "{}: {}",
+                        py_json_dumps(&serde_json::Value::String(k.clone())),
+                        py_json_dumps(v)
+                    )
+                })
                 .collect();
             format!("{{{}}}", parts.join(", "))
         }
@@ -755,7 +801,9 @@ pub fn value_eq(a: &Value, b: &Value) -> bool {
         (Value::Dict(x), Value::Dict(y)) => {
             std::rc::Rc::ptr_eq(x, y)
                 || (x.len() == y.len()
-                    && x.iter().zip(y.iter()).all(|((k1, v1), (k2, v2))| mkl_jinja::value::py_eq(k1, k2) && value_eq(v1, v2)))
+                    && x.iter()
+                        .zip(y.iter())
+                        .all(|((k1, v1), (k2, v2))| mkl_jinja::value::py_eq(k1, k2) && value_eq(v1, v2)))
         }
         _ => mkl_jinja::value::py_eq(a, b),
     }

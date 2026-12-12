@@ -20,6 +20,109 @@ the scribbler emulator. To try it in place of Klipper:
 - [on a Raspberry Pi 3 or Zero 2 W](docs/getting-started-pi.md) running
   MainsailOS or Raspberry Pi OS (64-bit), with a printer on mainline Klipper.
 
+## Stock printers: microklippy in Klippy's place
+
+microklippy now runs stock Creality printers in place of their own Klippy,
+inside scribbler's emulated printers: the vendor's `printer.cfg`, screen
+program and services stay as they are and talk to microklippy over Klippy's
+API socket (docs/architecture/modules.md, "Vendor profiles").
+
+### The K1C pilot: passed
+
+The first was a K1C on Creality's firmware 1.3.3.46 (four boards, CoreXY
+with sensorless X and Y, the strain-gauge nozzle probe prtouch, ported in a
+clean room). It passed all five gates against stock Klippy on the same
+emulated printer:
+
+1. It boots in Klippy's place, the screen connects, and temperatures and
+   fans set from the screen match stock.
+2. Homing, Z by prtouch included: the boards receive the same
+   configuration (the same CRCs), the same prtouch and TMC commands, and the
+   same Z steps.
+3. Probing and a 5 x 5 mesh match stock within the spread stock shows
+   between runs; SAVE_CONFIG writes the same block.
+4. Prints from the screen and through Moonraker complete like stock's, with
+   pause, resume, cancel and a power-loss resume.
+5. A fresh K1C goes through Creality's own first-start pages and
+   self-check (heating, fans, input shaping, auto levelling) and prints its
+   first file.
+
+On that last gate microklippy used 84 s of the printer's processor over
+the self-check, against 433 s for stock Klippy, and 39 s against 102 s for
+the first print.
+
+Input shaping first gave scattered results (EI at 37.8, 34.6 and 52.4 Hz).
+The cause was microklippy's own: its accelerometer queries took a reply
+only if it arrived after the question, and scribbler's simulated board
+answers faster than the serial line's own timing would allow, so a reply
+could look early; after six such tries the measurement stopped mid-sweep.
+Queries now match replies as Klipper does, by the send time of the
+command they answer. Five calibrations in a row then gave EI 52.4 Hz with
+0.0% vibration each time, as stock does, from the same 410,000 samples.
+
+### The Ender-3 V3 KE pilot: passed
+
+The second was an Ender-3 V3 KE on Creality's firmware 1.1.0.12: a Nebula
+Pad, one main board, a bed slinger whose CR-Touch homes Z and probes the
+mesh, and a strain gauge in the nozzle for the automatic Z offset and the
+nozzle cleaning (Creality's compiled prtouch_v2 and z_compensate, both
+ported in a clean room). Its profile, `creality-nebula`, switches what the
+KE does differently from the K1 (docs/architecture/modules.md, 3.5). It
+passed the same five gates against stock Klippy on the same emulated
+printer, its chips simulated:
+
+1. It boots in Klippy's place and the screen connects. The main board
+   receives the same configuration (the same CRC as stock) and the same
+   TMC2208 traffic.
+2. Homing with the CR-Touch sends the same commands and the same Z steps;
+   every trigger lands within a step of stock's.
+3. `PROBE` gives 1.706 on both, `PROBE_ACCURACY` a range of 0, the 25-point
+   mesh matches, and `SAVE_CONFIG` writes the same block.
+4. Prints from the screen and through Moonraker complete like stock's, with
+   pause, resume, cancel and a power-loss resume (the KE's own record and
+   restore).
+5. A new KE, with microklippy installed while the screen showed its
+   language page, goes through Creality's first-start pages, the whole
+   self-check (heating, nozzle cleaning, automatic Z offset, a 25-point
+   mesh) and the screen's input shaping, then prints its first file from
+   the screen. In scribbler's model of the printed plastic, the first layer
+   lies exactly where stock's does: 0.30 mm above the bed for the G-code's
+   0.2 mm, on both, since Creality's calibration leaves the nozzle 0.1 mm
+   above where it touched.
+
+Gate 5, side by side on two new KEs (fast heating on):
+
+| | microklippy | stock Klippy |
+|---|---|---|
+| first-start pages and self-check | 6 min 52 s | 6 min 10 s |
+| automatic Z offset | 1.698, from all four points (75 s) | 1.703, from two of its four (38 s) |
+| input shaping from the screen | mzv 53.0 Hz in X, 43.8 Hz in Y | mzv 46.2 Hz in X, 41.2 Hz in Y |
+| CPU, self-check | 40 s | 53 s |
+| CPU, input shaping | 54 s, plus 79 s for the PSD helper | 218 s, plus 101 s |
+| CPU, first print (with the screen's calibration) | 66 s | 109 s |
+| memory at its peak (input shaping) | 57 MB | 88 MB |
+| memory while printing | 29 MB | 44 MB |
+
+(Memory is the PSS of Klipper's process and its children, Creality's
+metadata reader and PSD helper included; the pad has 197 MB.) In gate 4's
+Moonraker print with a pause, microklippy used 39 s of CPU against 67 s,
+and 8 MB of memory against 19 MB.
+
+Stock's input shaping scatters on the emulated pad: six calibrations of Y
+gave mzv 43.0, 32.2, 40.4, 43.6, 44.0 and 43.8 Hz, keeping between 74% and
+99% of the samples. On scribbler's emulated Nebula Pad, reading the
+accelerometer over its bit-banged SPI keeps one of the pad's two cores 50
+to 85% busy, both cores are nearly full during the sweep, stock Klippy is
+starved for seconds at a time, and part of the samples are then dated
+outside the measurement. microklippy needs
+less than a third of the CPU, kept 99% of the samples in each of three runs
+and gave 43.6 to 43.8 Hz. This is scribbler's to fix, not stock's.
+
+Where Creality's compiled modules have bugs, microklippy fixes them (a
+gauge that never triggers no longer drives the nozzle 25 mm into the bed,
+the automatic Z offset uses all four of its points, and others); each one
+is listed in modules.md, 3.5.
+
 ## State: phase 2 (motion) done
 
 microklippy prints. On a simulated BigTreeTech Octopus v1.1 running
@@ -49,8 +152,9 @@ What works:
 - Heaters: PID and watermark control on each reading, the heater's PWM sent
   ahead as Klipper sends it, verify_heater. Fans with kick start.
 
-Not yet: several boards, probes and bed meshes, TMC drivers, macros, a
-network API, the ESP32-P4 port itself (docs/roadmap.md).
+Since then (phase 3, through the stock-printer pilots above): several
+boards, probes and bed meshes, TMC2208 and TMC2209 drivers, macros, Klippy's
+API socket. Not yet: the ESP32-P4 port itself (docs/roadmap.md).
 
 ### Phase 2 results
 

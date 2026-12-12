@@ -57,7 +57,12 @@ impl TuningTower {
 impl Printer {
     pub fn load_tuning_tower(&mut self) -> PResult<()> {
         self.tuning = TuningTower::default();
-        self.register_command("TUNING_TOWER", cmd_tuning_tower, false, Some("Tool to adjust a parameter at each Z height"))
+        self.register_command(
+            "TUNING_TOWER",
+            cmd_tuning_tower,
+            false,
+            Some("Tool to adjust a parameter at each Z height"),
+        )
     }
 
     pub fn tuning_set_last_position(&mut self, p: [Pos; 4]) {

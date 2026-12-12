@@ -100,7 +100,11 @@ fn fmt_exp(v: f64, prec: usize, upper: bool) -> String {
 
 fn strip_zeros(s: &str) -> String {
     if let Some((m, e)) = s.split_once(['e', 'E']) {
-        let m = if m.contains('.') { m.trim_end_matches('0').trim_end_matches('.') } else { m };
+        let m = if m.contains('.') {
+            m.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            m
+        };
         let sep = if s.contains('E') { 'E' } else { 'e' };
         format!("{m}{sep}{e}")
     } else if s.contains('.') {
@@ -272,7 +276,9 @@ pub fn percent_format(fmt: &str, args: &Value) -> Result<String, String> {
             'd' | 'i' | 'u' => {
                 let i = match &v {
                     Value::Float(f) => *f as i64,
-                    _ => v.as_int().ok_or_else(|| format!("%{conv} format: a number is required, not {}", v.type_name()))?,
+                    _ => v
+                        .as_int()
+                        .ok_or_else(|| format!("%{conv} format: a number is required, not {}", v.type_name()))?,
                 };
                 let mut d = i.unsigned_abs().to_string();
                 if let Some(p) = prec {
@@ -283,7 +289,9 @@ pub fn percent_format(fmt: &str, args: &Value) -> Result<String, String> {
                 format!("{}{d}", sign(i < 0))
             }
             'x' | 'X' | 'o' => {
-                let i = v.as_int().ok_or_else(|| format!("%{conv} format: an integer is required, not {}", v.type_name()))?;
+                let i = v
+                    .as_int()
+                    .ok_or_else(|| format!("%{conv} format: an integer is required, not {}", v.type_name()))?;
                 let a = i.unsigned_abs();
                 let d = match conv {
                     'x' => format!("{}{a:x}", if alt { "0x" } else { "" }),
@@ -295,14 +303,24 @@ pub fn percent_format(fmt: &str, args: &Value) -> Result<String, String> {
             'f' | 'F' | 'e' | 'E' | 'g' | 'G' => {
                 let f = match &v {
                     Value::Str(_) => return Err(format!("must be real number, not {}", v.type_name())),
-                    _ => v.as_f64().ok_or_else(|| format!("must be real number, not {}", v.type_name()))?,
+                    _ => v
+                        .as_f64()
+                        .ok_or_else(|| format!("must be real number, not {}", v.type_name()))?,
                 };
                 let p = prec.unwrap_or(6);
                 let mag = f.abs();
                 let d = if f.is_nan() {
-                    if conv.is_ascii_uppercase() { "NAN".into() } else { "nan".into() }
+                    if conv.is_ascii_uppercase() {
+                        "NAN".into()
+                    } else {
+                        "nan".into()
+                    }
                 } else if f.is_infinite() {
-                    if conv.is_ascii_uppercase() { "INF".into() } else { "inf".into() }
+                    if conv.is_ascii_uppercase() {
+                        "INF".into()
+                    } else {
+                        "inf".into()
+                    }
                 } else {
                     match conv {
                         'f' | 'F' => format!("{mag:.p$}"),
@@ -375,7 +393,17 @@ mod tests {
         assert_eq!(t("x = %s", Value::Float(2.0)), "x = 2.0");
         assert_eq!(t("%.3f", Value::Float(1.23456)), "1.235");
         assert_eq!(t("%d%%", Value::Float(7.9)), "7%");
-        assert_eq!(t("%5.1f|%-4d|%04d", Value::Tuple(alloc::rc::Rc::new(alloc::vec![Value::Float(3.14159), Value::Int(7), Value::Int(-5)]))), "  3.1|7   |-005");
+        assert_eq!(
+            t(
+                "%5.1f|%-4d|%04d",
+                Value::Tuple(alloc::rc::Rc::new(alloc::vec![
+                    Value::Float(3.14159),
+                    Value::Int(7),
+                    Value::Int(-5)
+                ]))
+            ),
+            "  3.1|7   |-005"
+        );
         assert_eq!(t("%e", Value::Float(12345.678)), "1.234568e+04");
         assert_eq!(t("%g", Value::Float(0.0001)), "0.0001");
         assert_eq!(t("%g", Value::Float(1234567.0)), "1.23457e+06");

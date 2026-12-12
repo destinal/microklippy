@@ -846,7 +846,8 @@ fn cmd_shaper_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         Some(a) if !"xy".contains(&a.to_lowercase()) => return Err(format!("Unsupported axis '{a}'")),
         Some(a) => {
             let a = a.to_lowercase();
-            if a == "y" {
+            // the K1 line's resonance_tester copies a Y result to X; the Nebula line's does not
+            if a == "y" && !p.profile.nebula {
                 copy_y_to_x = true;
             }
             vec![TestAxis::axis(&a)]

@@ -11,6 +11,7 @@
 mod adxl345;
 mod api;
 mod bed_mesh;
+mod bltouch;
 mod clock;
 mod configfile;
 mod creality;
@@ -21,27 +22,27 @@ mod heaters;
 mod homing;
 mod klippy;
 mod lending;
-mod manual_probe;
 mod log;
 mod macros;
+mod manual_probe;
 mod motion;
 mod msgs;
 mod objects;
+mod pid_calibrate;
 mod port;
 mod printer;
-mod shaper_calibrate;
-mod pid_calibrate;
 mod probe;
 mod prtouch;
 mod prtouch_cal;
 mod resonance;
 mod respond;
+mod shaper_calibrate;
 mod status;
 mod tmc;
 mod tmc_regs;
+mod toolhead;
 mod tuning_tower;
 mod vsd;
-mod toolhead;
 mod wirelog;
 
 use clock::now;
@@ -217,7 +218,11 @@ fn main() {
         log::flush();
         default_hook(info);
     }));
-    klog!("Starting microklippy {} (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
+    klog!(
+        "Starting microklippy {} (pid {})",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    );
     let mut start_reason = "startup".to_string();
     loop {
         let r = run_once(&args, &start_reason);
@@ -237,7 +242,10 @@ fn main() {
 
 fn read_config(path: &str) -> Result<(Config, String), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("Unable to open config file {path}: {e}"))?;
-    let dir = std::path::Path::new(path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let dir = std::path::Path::new(path)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
     let cfg = Config::parse(&text, &mut |inc| {
         let p = dir.join(inc);
         std::fs::read_to_string(&p).map_err(|e| format!("Include file '{}' does not exist ({e})", p.display()))
@@ -337,7 +345,10 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         let id = core.add_board(&names[i], o.writer);
         port::spawn_reader(id, o.reader, mtx.clone());
     }
-    let motion = std::thread::Builder::new().name("motion".into()).spawn(move || core.run()).ok();
+    let motion = std::thread::Builder::new()
+        .name("motion".into())
+        .spawn(move || core.run())
+        .ok();
     // klippy:mcu_identify, klippy:connect, klippy:ready
     let r = (|| -> Result<(), String> {
         for mcu in 0..p.mcus.len() {
@@ -351,6 +362,9 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         }
         p.setup_motion();
         p.tmc_connect();
+        // bltouch's klippy:connect: Klippy registers it with the section, before the steppers' own
+        // (their position queries)
+        p.bltouch_connect();
         p.query_stepper_positions()?;
         // bed_mesh's klippy:connect
         p.bed_mesh_connect()?;
@@ -410,6 +424,12 @@ fn finish(
     };
     if r == ExitReason::FirmwareRestart && motion.is_some() {
         p.firmware_restart_mcus();
+    }
+    // klippy:disconnect: gcode's handler tells the output subscribers (Creality's screen shows it as
+    // error 3000); the clients' writer threads get a moment to send it before the sockets close
+    if api.is_some() {
+        p.respond_info("Klipper state: Disconnect", false);
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let started = clock::now();
     let _ = mtx.send(MotionIn::Cmd(ToMotion::Quit));

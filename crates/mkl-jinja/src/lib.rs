@@ -67,7 +67,10 @@ fn lit(e: &parse::Expr) -> Option<Value> {
         Expr::List(items) => Value::List(Rc::new(items.iter().map(lit).collect::<Option<Vec<_>>>()?)),
         Expr::Tuple(items) => Value::Tuple(Rc::new(items.iter().map(lit).collect::<Option<Vec<_>>>()?)),
         Expr::Dict(items) => Value::Dict(Rc::new(
-            items.iter().map(|(k, v)| Some((lit(k)?, lit(v)?))).collect::<Option<Vec<_>>>()?,
+            items
+                .iter()
+                .map(|(k, v)| Some((lit(k)?, lit(v)?)))
+                .collect::<Option<Vec<_>>>()?,
         )),
         // ast.literal_eval allows these two names only as constants
         Expr::Name(_) => return None,
@@ -123,18 +126,60 @@ mod tests {
     fn basics() {
         assert_eq!(run("G1 X{1 + 2} Y{10 / 4}", vec![]).unwrap(), "G1 X3 Y2.5");
         assert_eq!(run("{% set a = 5 %}{a * 2}", vec![]).unwrap(), "10");
-        assert_eq!(run("{% if params.P is defined %}p{% else %}n{% endif %}", vec![]).unwrap(), "n");
-        assert_eq!(run("{% if params.P is defined %}p{params.P|int + 1}{% endif %}", vec![("P", "2")]).unwrap(), "p3");
-        assert_eq!(run("{printer.extruder.can_extrude|lower == 'true'}", vec![]).unwrap(), "False");
+        assert_eq!(
+            run("{% if params.P is defined %}p{% else %}n{% endif %}", vec![]).unwrap(),
+            "n"
+        );
+        assert_eq!(
+            run("{% if params.P is defined %}p{params.P|int + 1}{% endif %}", vec![("P", "2")]).unwrap(),
+            "p3"
+        );
+        assert_eq!(
+            run("{printer.extruder.can_extrude|lower == 'true'}", vec![]).unwrap(),
+            "False"
+        );
         assert_eq!(run("{printer['gcode_macro PRINTER_PARAM'].fans|int}", vec![]).unwrap(), "3");
-        assert_eq!(run("{(255 - printer[\"gcode_macro PRINTER_PARAM\"].fan0_min) / 255 * 128.0}", vec![]).unwrap(), "115.45098039215686");
+        assert_eq!(
+            run(
+                "{(255 - printer[\"gcode_macro PRINTER_PARAM\"].fan0_min) / 255 * 128.0}",
+                vec![]
+            )
+            .unwrap(),
+            "115.45098039215686"
+        );
         assert_eq!(run("{'x = %s' % (2.0)}|{\"%.2f\" % 1.005}", vec![]).unwrap(), "x = 2.0|1.00");
-        assert_eq!(run("{% for i in range(3) %}{i}{% if not loop.last %},{% endif %}{% endfor %}", vec![]).unwrap(), "0,1,2");
-        assert_eq!(run("{% set ns = namespace(n=0) %}{% for i in [1,2,3] %}{% set ns.n = ns.n + i %}{% endfor %}{ns.n}", vec![]).unwrap(), "6");
-        assert_eq!(run("{3.7|round}|{2.5|round}|{1.2345|round(2)}|{7|round}", vec![]).unwrap(), "4.0|2.0|1.23|7");
-        assert_eq!(run("{'1.5'|int}|{'abc'|float}|{-7 // 2}|{-7 % 3}|{2**10}", vec![]).unwrap(), "1|0.0|-4|2|1024");
-        assert_eq!(run("{'a,b'.split(',')}|{'Abc'.upper()}|{[1,'x']}", vec![]).unwrap(), "['a', 'b']|ABC|[1, 'x']");
-        assert_eq!(run("{'extruder' in printer}|{'nothing' in printer}", vec![]).unwrap(), "True|False");
+        assert_eq!(
+            run(
+                "{% for i in range(3) %}{i}{% if not loop.last %},{% endif %}{% endfor %}",
+                vec![]
+            )
+            .unwrap(),
+            "0,1,2"
+        );
+        assert_eq!(
+            run(
+                "{% set ns = namespace(n=0) %}{% for i in [1,2,3] %}{% set ns.n = ns.n + i %}{% endfor %}{ns.n}",
+                vec![]
+            )
+            .unwrap(),
+            "6"
+        );
+        assert_eq!(
+            run("{3.7|round}|{2.5|round}|{1.2345|round(2)}|{7|round}", vec![]).unwrap(),
+            "4.0|2.0|1.23|7"
+        );
+        assert_eq!(
+            run("{'1.5'|int}|{'abc'|float}|{-7 // 2}|{-7 % 3}|{2**10}", vec![]).unwrap(),
+            "1|0.0|-4|2|1024"
+        );
+        assert_eq!(
+            run("{'a,b'.split(',')}|{'Abc'.upper()}|{[1,'x']}", vec![]).unwrap(),
+            "['a', 'b']|ABC|[1, 'x']"
+        );
+        assert_eq!(
+            run("{'extruder' in printer}|{'nothing' in printer}", vec![]).unwrap(),
+            "True|False"
+        );
         assert_eq!(run("{% set x = 1 if params.S is defined else 2 %}{x}", vec![]).unwrap(), "2");
         assert_eq!(run("{'{:.1f} {}'.format(1.25, 'a')}", vec![]).unwrap(), "1.2 a");
         let e = run("{action_raise_error('nope')}", vec![]).unwrap_err();

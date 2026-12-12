@@ -125,7 +125,9 @@ impl<'a> Ctx<'a> {
                             }
                         },
                         Target::Tuple(names) => {
-                            let items = v.iter_items().ok_or_else(|| Error::type_err("cannot unpack non-iterable object"))?;
+                            let items = v
+                                .iter_items()
+                                .ok_or_else(|| Error::type_err("cannot unpack non-iterable object"))?;
                             if items.len() != names.len() {
                                 return Err(Error::new("ValueError", "wrong number of values to unpack"));
                             }
@@ -209,7 +211,9 @@ impl<'a> Ctx<'a> {
             self.assign(&vars[0], item);
             return Ok(());
         }
-        let parts = item.iter_items().ok_or_else(|| Error::type_err("cannot unpack non-iterable object"))?;
+        let parts = item
+            .iter_items()
+            .ok_or_else(|| Error::type_err("cannot unpack non-iterable object"))?;
         if parts.len() != vars.len() {
             return Err(Error::new("ValueError", "wrong number of values to unpack"));
         }
@@ -281,7 +285,12 @@ impl<'a> Ctx<'a> {
                     ('+', Value::Int(_)) | ('+', Value::Float(_)) => v,
                     ('+', Value::Bool(b)) => Value::Int(*b as i64),
                     (_, Value::Undefined) => return Err(Error::undefined("value is undefined")),
-                    _ => return Err(Error::type_err(format!("bad operand type for unary {op}: '{}'", v.type_name()))),
+                    _ => {
+                        return Err(Error::type_err(format!(
+                            "bad operand type for unary {op}: '{}'",
+                            v.type_name()
+                        )))
+                    }
                 }
             }
             Expr::Not(v) => Value::Bool(!self.eval(v)?.truthy()),
@@ -342,7 +351,12 @@ impl<'a> Ctx<'a> {
         Ok(match o {
             Value::Printer => self.printer_status(name).unwrap_or(Value::Undefined),
             Value::Dict(d) => Value::dict_get(d, &Value::from(name)).unwrap_or(Value::Undefined),
-            Value::Namespace(n) => n.borrow().iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or(Value::Undefined),
+            Value::Namespace(n) => n
+                .borrow()
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .unwrap_or(Value::Undefined),
             Value::Obj(ob) => ob.get_attr(name).unwrap_or(Value::Undefined),
             Value::Undefined => return Err(Error::undefined(format!("'{name}' is undefined"))),
             _ => Value::Undefined,
@@ -559,7 +573,12 @@ impl<'a> Ctx<'a> {
             "in" => self.contains(&arg(0), v)?,
             "lower" => v.as_str().is_some_and(|s| s.chars().all(|c| !c.is_uppercase())),
             "upper" => v.as_str().is_some_and(|s| s.chars().all(|c| !c.is_lowercase())),
-            _ => return Err(Error::new("jinja2.exceptions.TemplateRuntimeError", format!("No test named '{name}'."))),
+            _ => {
+                return Err(Error::new(
+                    "jinja2.exceptions.TemplateRuntimeError",
+                    format!("No test named '{name}'."),
+                ))
+            }
         })
     }
 }
@@ -589,7 +608,11 @@ fn slice(o: &Value, a: Option<i64>, b: Option<i64>) -> R<Value> {
             let chars: Vec<char> = st.chars().collect();
             let n = chars.len() as i64;
             let (s, e) = (norm(a, n, 0), norm(b, n, n));
-            Value::from(if s < e { chars[s..e].iter().collect::<String>() } else { String::new() })
+            Value::from(if s < e {
+                chars[s..e].iter().collect::<String>()
+            } else {
+                String::new()
+            })
         }
         _ => return Err(Error::type_err(format!("'{}' object is not subscriptable", o.type_name()))),
     })
@@ -680,7 +703,9 @@ pub fn binop(op: BinOp, a: &Value, b: &Value) -> R<Value> {
             Some((_, y, _)) if y == 0.0 => Err(Error::new("ZeroDivisionError", "integer division or modulo by zero")),
             Some((_, _, true)) => {
                 let (x, y) = (a.as_int().unwrap(), b.as_int().unwrap());
-                Ok(Value::Int(x.div_euclid(y) - if y < 0 && x.rem_euclid(y) != 0 { 1 } else { 0 }))
+                Ok(Value::Int(
+                    x.div_euclid(y) - if y < 0 && x.rem_euclid(y) != 0 { 1 } else { 0 },
+                ))
             }
             Some((x, y, false)) => Ok(Value::Float(libm::floor(x / y))),
             None => Err(unsupported("//", a, b)),
@@ -755,14 +780,21 @@ fn py_round(x: f64, n: i64) -> f64 {
         let y = x / p;
         let r = libm::round(y);
         // ties to even
-        let r = if (y - libm::trunc(y)).abs() == 0.5 && libm::fmod(r, 2.0) != 0.0 { r - y.signum() } else { r };
+        let r = if (y - libm::trunc(y)).abs() == 0.5 && libm::fmod(r, 2.0) != 0.0 {
+            r - y.signum()
+        } else {
+            r
+        };
         r * p
     }
 }
 
 fn filter(name: &str, v: Value, args: &[Value], kw: &[(String, Value)]) -> R<Value> {
     let arg = |i: usize, key: &str| -> Option<Value> {
-        kw.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| args.get(i).cloned())
+        kw.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .or_else(|| args.get(i).cloned())
     };
     Ok(match name {
         "int" => {
@@ -811,15 +843,28 @@ fn filter(name: &str, v: Value, args: &[Value], kw: &[(String, Value)]) -> R<Val
             match method.as_str() {
                 "common" => match v {
                     Value::Int(_) | Value::Bool(_) => Value::Int(v.as_int().unwrap()),
-                    _ => Value::Float(py_round(v.as_f64().ok_or_else(|| Error::type_err("type doesn't define __round__ method"))?, prec)),
+                    _ => Value::Float(py_round(
+                        v.as_f64()
+                            .ok_or_else(|| Error::type_err("type doesn't define __round__ method"))?,
+                        prec,
+                    )),
                 },
                 "ceil" | "floor" => {
                     let x = v.as_f64().ok_or_else(|| Error::type_err("must be real number"))?;
                     let p = libm::pow(10.0, prec as f64);
-                    let y = if method == "ceil" { libm::ceil(x * p) } else { libm::floor(x * p) };
+                    let y = if method == "ceil" {
+                        libm::ceil(x * p)
+                    } else {
+                        libm::floor(x * p)
+                    };
                     Value::Float(y / p)
                 }
-                _ => return Err(Error::new("jinja2.exceptions.FilterArgumentError", "method must be common, ceil or floor")),
+                _ => {
+                    return Err(Error::new(
+                        "jinja2.exceptions.FilterArgumentError",
+                        "method must be common, ceil or floor",
+                    ))
+                }
             }
         }
         "default" | "d" => {
@@ -831,7 +876,10 @@ fn filter(name: &str, v: Value, args: &[Value], kw: &[(String, Value)]) -> R<Val
                 v
             }
         }
-        "length" | "count" => Value::Int(v.len().ok_or_else(|| Error::type_err(format!("object of type '{}' has no len()", v.type_name())))? as i64),
+        "length" | "count" => Value::Int(
+            v.len()
+                .ok_or_else(|| Error::type_err(format!("object of type '{}' has no len()", v.type_name())))? as i64,
+        ),
         "list" => Value::List(Rc::new(v.iter_items().unwrap_or_default())),
         "first" => v.iter_items().and_then(|i| i.first().cloned()).unwrap_or(Value::Undefined),
         "last" => v.iter_items().and_then(|i| i.last().cloned()).unwrap_or(Value::Undefined),
@@ -865,7 +913,9 @@ fn filter(name: &str, v: Value, args: &[Value], kw: &[(String, Value)]) -> R<Val
                     None => x,
                     Some(b) => {
                         let o = py_cmp(&x, &b).ok_or_else(|| Error::type_err("values cannot be compared"))?;
-                        if (name == "min" && o == core::cmp::Ordering::Less) || (name == "max" && o == core::cmp::Ordering::Greater) {
+                        if (name == "min" && o == core::cmp::Ordering::Less)
+                            || (name == "max" && o == core::cmp::Ordering::Greater)
+                        {
                             x
                         } else {
                             b
@@ -901,7 +951,11 @@ fn filter(name: &str, v: Value, args: &[Value], kw: &[(String, Value)]) -> R<Val
             Value::List(Rc::new(out))
         }
         "format" => {
-            let a = if args.len() == 1 { args[0].clone() } else { Value::Tuple(Rc::new(args.to_vec())) };
+            let a = if args.len() == 1 {
+                args[0].clone()
+            } else {
+                Value::Tuple(Rc::new(args.to_vec()))
+            };
             Value::from(percent_format(&v.to_py_str(), &a).map_err(Error::type_err)?)
         }
         "tojson" => Value::from(to_json(&v)),
@@ -913,7 +967,12 @@ fn filter(name: &str, v: Value, args: &[Value], kw: &[(String, Value)]) -> R<Val
             },
             _ => Value::Undefined,
         },
-        _ => return Err(Error::new("jinja2.exceptions.TemplateAssertionError", format!("No filter named '{name}'."))),
+        _ => {
+            return Err(Error::new(
+                "jinja2.exceptions.TemplateAssertionError",
+                format!("No filter named '{name}'."),
+            ))
+        }
     })
 }
 
@@ -940,7 +999,10 @@ fn to_json(v: &Value) -> String {
         Value::List(l) | Value::Tuple(l) => format!("[{}]", l.iter().map(to_json).collect::<Vec<_>>().join(", ")),
         Value::Dict(d) => format!(
             "{{{}}}",
-            d.iter().map(|(k, v)| format!("{}: {}", to_json(&Value::from(k.to_py_str())), to_json(v))).collect::<Vec<_>>().join(", ")
+            d.iter()
+                .map(|(k, v)| format!("{}: {}", to_json(&Value::from(k.to_py_str())), to_json(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         _ => to_json(&Value::from(v.repr())),
     }
@@ -970,13 +1032,21 @@ fn str_format(fmt: &str, args: &[Value], kw: &[(String, Value)]) -> R<String> {
                 None => (field.clone(), String::new()),
             };
             let v = if name.is_empty() {
-                let v = args.get(auto).cloned().ok_or_else(|| Error::new("IndexError", "Replacement index out of range"))?;
+                let v = args
+                    .get(auto)
+                    .cloned()
+                    .ok_or_else(|| Error::new("IndexError", "Replacement index out of range"))?;
                 auto += 1;
                 v
             } else if let Ok(i) = name.parse::<usize>() {
-                args.get(i).cloned().ok_or_else(|| Error::new("IndexError", "Replacement index out of range"))?
+                args.get(i)
+                    .cloned()
+                    .ok_or_else(|| Error::new("IndexError", "Replacement index out of range"))?
             } else {
-                kw.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()).ok_or_else(|| Error::new("KeyError", format!("'{name}'")))?
+                kw.iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.clone())
+                    .ok_or_else(|| Error::new("KeyError", format!("'{name}'")))?
             };
             if spec.is_empty() {
                 out.push_str(&v.to_py_str());
@@ -1007,7 +1077,11 @@ fn str_format(fmt: &str, args: &[Value], kw: &[(String, Value)]) -> R<String> {
                     Value::Int(_) => 'd',
                     _ => 's',
                 });
-                let conv = if conv == 'g' && ty.is_none() && rest.is_empty() { 's' } else { conv };
+                let conv = if conv == 'g' && ty.is_none() && rest.is_empty() {
+                    's'
+                } else {
+                    conv
+                };
                 let pf = if align.is_some() {
                     format!("%{rest}{conv}")
                 } else {
@@ -1084,7 +1158,11 @@ fn method(o: &Value, m: &str, a: &[Value], kw: &[(String, Value)]) -> Option<R<V
         (Value::Str(s), "replace") => Value::from(s.replace(&s_arg(0).unwrap_or_default(), &s_arg(1).unwrap_or_default())),
         (Value::Str(s), "startswith") => Value::Bool(s.starts_with(s_arg(0).unwrap_or_default().as_str())),
         (Value::Str(s), "endswith") => Value::Bool(s.ends_with(s_arg(0).unwrap_or_default().as_str())),
-        (Value::Str(s), "find") => Value::Int(s.find(s_arg(0).unwrap_or_default().as_str()).map(|i| s[..i].chars().count() as i64).unwrap_or(-1)),
+        (Value::Str(s), "find") => Value::Int(
+            s.find(s_arg(0).unwrap_or_default().as_str())
+                .map(|i| s[..i].chars().count() as i64)
+                .unwrap_or(-1),
+        ),
         (Value::Str(s), "count") => Value::Int(s.matches(s_arg(0).unwrap_or_default().as_str()).count() as i64),
         (Value::Str(s), "join") => {
             let items = a.first().and_then(|v| v.iter_items()).unwrap_or_default();
@@ -1095,10 +1173,16 @@ fn method(o: &Value, m: &str, a: &[Value], kw: &[(String, Value)]) -> Option<R<V
         (Value::Str(s), "capitalize") => return Some(filter("capitalize", Value::Str(s.clone()), &[], &[])),
         (Value::Str(s), "title") => return Some(filter("title", Value::Str(s.clone()), &[], &[])),
         (Value::Str(s), "format") => return Some(str_format(s, a, kw).map(Value::from)),
-        (Value::Dict(d), "items") => Value::List(Rc::new(d.iter().map(|(k, v)| Value::Tuple(Rc::new(vec![k.clone(), v.clone()]))).collect())),
+        (Value::Dict(d), "items") => Value::List(Rc::new(
+            d.iter()
+                .map(|(k, v)| Value::Tuple(Rc::new(vec![k.clone(), v.clone()])))
+                .collect(),
+        )),
         (Value::Dict(d), "keys") => Value::List(Rc::new(d.iter().map(|(k, _)| k.clone()).collect())),
         (Value::Dict(d), "values") => Value::List(Rc::new(d.iter().map(|(_, v)| v.clone()).collect())),
-        (Value::Dict(d), "get") => Value::dict_get(d, a.first().unwrap_or(&Value::None)).unwrap_or_else(|| a.get(1).cloned().unwrap_or(Value::None)),
+        (Value::Dict(d), "get") => {
+            Value::dict_get(d, a.first().unwrap_or(&Value::None)).unwrap_or_else(|| a.get(1).cloned().unwrap_or(Value::None))
+        }
         (Value::List(l) | Value::Tuple(l), "index") => {
             let x = a.first().cloned().unwrap_or(Value::None);
             match l.iter().position(|y| py_eq(y, &x)) {
