@@ -510,6 +510,7 @@ Elsewhere:
 
 | what | stock | microklippy | why |
 |---|---|---|---|
+| a print started after `PRINT_PREPARED`, before any `CX_ROUGH_G28` since the start (`START_PRINT` then skips its preparation) | `CX_PRINT_DRAW_ONE_LINE` formats the print temperatures that only `CX_ROUGH_G28` sets, gets `None`: an internal error (key60) and a shutdown; `CX_NOZZLE_CLEAR` by hand fails the same way | both use `custom_macro`'s `default_extruder_temp` and `default_bed_temp` until a `CX_ROUGH_G28` sets the print's own; the print goes on | stock bug (decided by the owner, 2026-12-11) |
 | sections not ported yet | loaded | skipped with a log line, only with `--allow-unported` (the pilot) | the pilot's stages |
 | writing klippy.log | Klippy's queue logger writes from a thread | the same: a writer thread, lines batched | /usr/data is mounted `sync`; written inline, each line waited for the flash |
 | the G-code file's metadata (layer count, history) | `virtual_sdcard` runs Creality's `metadata.py` with the firmware's Python and blocks Klippy until it ends | the same program, run on a thread; the boards and the API are served while it runs | a Rust reader is still to come (the P4 has no Python) |

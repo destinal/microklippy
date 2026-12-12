@@ -76,6 +76,19 @@ pub struct CustomMacro {
     pub qmode_flag: i64,
 }
 
+impl CustomMacro {
+    /// The print's temperatures as CX_ROUGH_G28 set them. Before any CX_ROUGH_G28 since the start
+    /// (a print started after PRINT_PREPARED set by hand), stock formats None: a TypeError, an internal
+    /// error (key60) and a shutdown. microklippy uses the configured defaults instead (owner's decision,
+    /// modules.md §3.4).
+    pub fn print_temps(&self) -> (f64, f64) {
+        (
+            self.extruder_temp.unwrap_or(self.default_extruder_temp),
+            self.bed_temp.unwrap_or(self.default_bed_temp),
+        )
+    }
+}
+
 pub struct FanCheck {
     pub mcu: usize,
     pub oid: u8,
@@ -136,17 +149,6 @@ impl Printer {
     }
 
     /// gcode._respond_error()'s report: errors with a key go to pipe.json for Creality's cloud.
-    /// gcode.py's handler for an exception that is not a G-code error: key60, and a shutdown.
-    pub fn internal_error(&mut self, cmd: &str) -> String {
-        let msg = self.cx_raw(
-            format!(r#"{{"code":"key60", "msg":"Internal error on command:{cmd}", "values": ["{cmd}"]}}"#),
-            format!("Internal error on command:\"{cmd}\""),
-        );
-        klog!("{msg}");
-        self.invoke_shutdown(&msg);
-        msg
-    }
-
     pub fn creality_report_error(&mut self, msg: &str) {
         if let Some(k) = find_key(msg) {
             report_information(&format!("key{k}"));
@@ -354,10 +356,9 @@ impl Printer {
         self.register_command("CX_PRINT_DRAW_ONE_LINE", cmd_cx_print_draw_one_line, false, Some("Draw one line before printing"))?;
         self.register_command("CX_ROUGH_G28", cmd_cx_rough_g28, false, Some("rough G28"))?;
         self.register_command("CX_NOZZLE_CLEAR", |p, _| {
-            let c = p.cr.custom_macro.as_ref().unwrap();
-            let et = c.extruder_temp.unwrap_or(f64::NAN);
-            let bt = c.bed_temp.unwrap_or(f64::NAN);
-            let s = format!("NOZZLE_CLEAR HOT_MIN_TEMP={} HOT_MAX_TEMP={} BED_MAX_TEMP={}", c.g28_ext_temp as i64, (et - 20.) as i64, bt as i64);
+            let (et, bt) = p.cr.custom_macro.as_ref().unwrap().print_temps();
+            let g28 = p.cr.custom_macro.as_ref().unwrap().g28_ext_temp;
+            let s = format!("NOZZLE_CLEAR HOT_MIN_TEMP={} HOT_MAX_TEMP={} BED_MAX_TEMP={}", g28 as i64, (et - 20.) as i64, bt as i64);
             p.run_script(&s)
         }, false, Some("nozzle clear with temperature"))?;
         self.register_command("SET_QMODE_FLAG", |p, g| {
@@ -668,15 +669,7 @@ fn cmd_cx_print_draw_one_line(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     }
     let flag = p.cr.can_break_flag;
     p.respond_info(&format!("can_break_flag = {flag}"), true);
-    let (et, bt) = {
-        let c = p.cr.custom_macro.as_ref().unwrap();
-        (c.extruder_temp, c.bed_temp)
-    };
-    // Creality's 'M104 S%d' % None: a TypeError, Klippy's internal error (key60) and a shutdown,
-    // when no CX_ROUGH_G28 ran since the start (a print started with PRINT_PREPARED set by hand)
-    let (Some(et), Some(bt)) = (et, bt) else {
-        return Err(p.internal_error("CX_PRINT_DRAW_ONE_LINE"));
-    };
+    let (et, bt) = p.cr.custom_macro.as_ref().unwrap().print_temps();
     p.run_script(&format!("M104 S{}", et as i64))?;
     p.run_script(&format!("M140 S{}", bt as i64))?;
     let h = p.heater_index("extruder")?;
