@@ -390,6 +390,8 @@ pub struct Printer {
     pub pc: Option<Box<crate::phase_correction::PhaseCorrection>>,
     /// its steppers' names until the steppers exist (klippy:connect)
     pub pc_pending_names: Vec<String>,
+    /// the last stroke's displacement spectrum (Hz, um), for the verification's figures
+    pub pc_last_spec: Vec<(f64, f64)>,
 }
 
 impl Printer {
@@ -486,6 +488,7 @@ impl Printer {
             accel: Default::default(),
             pc: None,
             pc_pending_names: Vec::new(),
+            pc_last_spec: Vec::new(),
         }
     }
 

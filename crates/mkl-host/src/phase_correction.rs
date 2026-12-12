@@ -64,6 +64,13 @@ const CRUISE_S: f64 = 1.0;
 const MIN_PERIODS: f64 = 30.0;
 const CRUISE_MAX_MM: f64 = 300.0;
 const FMAX: f64 = 1200.0;
+/// The verification's "all vibration" band (the plugin's BAND_HZ) and its spectra's log bins (SPEC_EDGES:
+/// 101 edges from 15 to 1500 Hz); the Hann window's noise bandwidth in bins.
+const BAND_LO: f64 = 20.0;
+const FMAX_BAND: f64 = 1400.0;
+const SPEC_LO: f64 = 15.0;
+const SPEC_HI: f64 = 1500.0;
+const HANN_ENBW: f64 = 1.5;
 /// The default speeds: electrical 12.5..350 Hz, 14 points (10..280 mm/s at a 0.8 mm period).
 const DEFAULT_SPEEDS_HZ: [f64; 14] = [12.5, 18.125, 25., 37.5, 50., 65., 80., 100., 125., 150., 187.5, 225., 275., 350.];
 /// 12.5 to 350 Hz evenly on a log axis (the plugin's VER_FE: 12.5 * 28^(i/9), rounded to 0.01)
@@ -720,6 +727,40 @@ impl Printer {
             // mm/s^2 -> um of displacement (a = -w^2 x: the sign is the fit's business)
             z.scale(1000.0 / (w * w))
         };
+        // the displacement spectrum of the cruise (the plugin's disp_spectrum: a Hann window, line
+        // amplitudes in um), for the verification's "all vibration" and its saved spectra
+        {
+            let fs = sel.len() as f64 / (we - ws).max(1e-9);
+            let n_s = sel.len();
+            let mean = sel.iter().map(|x| x.1).sum::<f64>() / n_s as f64;
+            let w: Vec<f64> = (0..n_s).map(|k| 0.5 - 0.5 * (TAU * k as f64 / (n_s - 1).max(1) as f64).cos()).collect();
+            let norm = w.iter().sum::<f64>() / 2.0;
+            let x: Vec<f64> = sel.iter().zip(&w).map(|(a, wk)| (a.1 - mean) * wk).collect();
+            let hi = (fs * 0.375).min(FMAX_BAND);
+            let mut spec = Vec::new();
+            let mut k = (SPEC_LO * n_s as f64 / fs).ceil() as usize;
+            loop {
+                let f = k as f64 * fs / n_s as f64;
+                if f > hi || k > n_s / 2 {
+                    break;
+                }
+                // one DFT bin by a rotating phasor (numpy's rfft bin k)
+                let (c, sn) = ((TAU * k as f64 / n_s as f64).cos(), -(TAU * k as f64 / n_s as f64).sin());
+                let (mut pr, mut pi) = (1.0f64, 0.0f64);
+                let (mut re, mut im) = (0.0, 0.0);
+                for xv in &x {
+                    re += xv * pr;
+                    im += xv * pi;
+                    let t = pr * c - pi * sn;
+                    pi = pr * sn + pi * c;
+                    pr = t;
+                }
+                let amp = re.hypot(im) / norm;
+                spec.push((f, amp / (TAU * f).powi(2) * 1000.0));
+                k += 1;
+            }
+            self.pc_last_spec = spec;
+        }
         let mut out = BTreeMap::new();
         let mut noise = BTreeMap::new();
         let floor: Vec<f64> = NOISE_ORDERS.iter().map(|&o| disp(lock(o), o).abs()).collect();
@@ -1117,7 +1158,10 @@ fn cmd_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                      "model": "table", "steppers": per_stepper, "meta": p.pc_meta()});
     let fname = format!("calibration-{stamp}.json");
     let _ = std::fs::write(format!("{dir}/{fname}"), serde_json::to_string_pretty(&rep).unwrap());
-    p.pc_mut()?.last_report_name = Some(fname);
+    p.pc_mut()?.last_report_name = Some(fname.clone());
+    if let Some(r) = p.pc_mut()?.last_run.as_mut() {
+        r["report"] = json!(fname);
+    }
     for (k, t) in new_tables {
         p.pc_mut()?.tables.insert(k, t);
     }
@@ -1151,6 +1195,10 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let mut rows = Vec::new();
     let mut strokes: Vec<Value> = Vec::new();
     let mut by_arm: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    // spectra: (stepper, speed, arm) -> per log bin (sum of mean squares, count)
+    let edges = spec_edges();
+    let mut spec: BTreeMap<(String, u64, bool), Vec<(f64, usize)>> = BTreeMap::new();
+    let mut speeds_of: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut sums = [0.0f64; 2];
     p.pc_run_begin("verification", &only);
     let r = (|| -> PResult<()> {
@@ -1193,15 +1241,27 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                                 .collect();
                             let (a, noise) = p.pc_stroke(i, v, fwd, &corr, chip, half)?;
                             let disp_harm = a.values().map(|z| z.abs().powi(2)).sum::<f64>().sqrt();
+                            let sp = std::mem::take(&mut p.pc_last_spec);
+                            let band_hi = sp.last().map(|q| q.0).unwrap_or(FMAX_BAND);
+                            let disp_band = (sp.iter().filter(|q| q.0 >= BAND_LO).map(|q| q.1 * q.1).sum::<f64>() / 2.0 / HANN_ENBW).sqrt();
+                            let acc_s = spec.entry((name.clone(), (v * 1000.0) as u64, on)).or_insert_with(|| vec![(0.0, 0); edges.len() - 1]);
+                            for (b, w) in edges.windows(2).enumerate() {
+                                let sel: Vec<f64> = sp.iter().filter(|q| q.0 >= w[0] && q.0 < w[1]).map(|q| q.1 * q.1).collect();
+                                if !sel.is_empty() {
+                                    acc_s[b].0 += sel.iter().sum::<f64>() / sel.len() as f64;
+                                    acc_s[b].1 += 1;
+                                }
+                            }
                             strokes.push(json!({"stepper": name, "rep": rep, "speed": v, "dir": if fwd { 1 } else { -1 },
                                 "arm": if on { "on" } else { "off" },
                                 "disp_h": a.iter().map(|(h, z)| (h.to_string(), json!(z.abs()))).collect::<serde_json::Map<_, _>>(),
                                 "noise_h": noise.iter().map(|(h, x)| (h.to_string(), json!(x))).collect::<serde_json::Map<_, _>>(),
                                 "z_h": a.iter().map(|(h, z)| (h.to_string(), json!([z.re, z.im]))).collect::<serde_json::Map<_, _>>(),
-                                "disp_harm": disp_harm, "out_of_band": harmonics.iter().filter(|h| !a.contains_key(h)).collect::<Vec<_>>()}));
+                                "disp_harm": disp_harm, "disp_band": disp_band, "band_hz": [BAND_LO, (band_hi * 10.0).round() / 10.0],
+                                "out_of_band": harmonics.iter().filter(|h| !a.contains_key(h)).collect::<Vec<_>>()}));
                             p.pc_recent(json!({"m": "ver", "s": name, "v": v, "d": if fwd { 1 } else { -1 },
                                 "on": on, "arm": if on { "on" } else { "off" }, "r": rep,
-                                "harm": (disp_harm * 1000.0).round() / 1000.0, "band": null}));
+                                "harm": (disp_harm * 1000.0).round() / 1000.0, "band": (disp_band * 1000.0).round() / 1000.0}));
                             for (h, z) in a {
                                 acc[on as usize].entry(h).or_default().push(z.abs());
                             }
@@ -1232,9 +1292,8 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                     ),
                     true,
                 );
-                let change = if off > 0.0 { (on - off) / off } else { 0.0 };
-                by_arm.entry(name.clone()).or_default().push(json!({"speed": v, "pairs": 2 * repeats, "blocks": repeats,
-                    "off_um": off, "on_um": on, "change": change}));
+                speeds_of.entry(name.clone()).or_default().push(v);
+                by_arm.entry(name.clone()).or_default();
                 rows.push(json!({"stepper": name, "speed": v, "off_um": off, "on_um": on,
                     "per_harmonic": harmonics.iter().filter_map(|h| {
                         let m = |a: &BTreeMap<u8, Vec<f64>>| a.get(h).map(|v| v.iter().sum::<f64>() / v.len() as f64);
@@ -1257,25 +1316,40 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let _ = std::fs::create_dir_all(&dir);
     // the plugin's verification report (schema 3): a row per stroke, the per-speed figures per arm
     let on_arm: serde_json::Map<String, Value> = by_arm
-        .iter()
-        .map(|(n, cells)| {
-            let (so, sn) = cells.iter().fold((0.0, 0.0), |a, c| {
-                (a.0 + c["off_um"].as_f64().unwrap_or(0.0).powi(2), a.1 + c["on_um"].as_f64().unwrap_or(0.0).powi(2))
-            });
-            let overall = if so > 0.0 { (sn.sqrt() - so.sqrt()) / so.sqrt() } else { 0.0 };
-            (n.clone(), json!({"disp_harm": {"cells": cells, "overall": overall}}))
+        .keys()
+        .map(|n| {
+            let sp = speeds_of.get(n).cloned().unwrap_or_default();
+            (n.clone(), json!({"disp_harm": compare(&strokes, n, &sp, "disp_harm"), "disp_band": compare(&strokes, n, &sp, "disp_band")}))
         })
         .collect();
+    let mut spectra = serde_json::Map::new();
+    for (n, sp) in &speeds_of {
+        let per_arm = |on: bool| -> Value {
+            json!(sp.iter().map(|v| {
+                spec.get(&(n.clone(), (v * 1000.0) as u64, on))
+                    .map(|b| b.iter().map(|(x, c)| if *c > 0 { json!(((x / *c as f64).sqrt() * 1e5).round() / 1e5) } else { Value::Null }).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            }).collect::<Vec<_>>())
+        };
+        let i = p.pc()?.steppers.iter().position(|s| &s.name == n).unwrap_or(0);
+        spectra.insert(n.clone(), json!({"edges": edges.iter().map(|e| (e * 100.0).round() / 100.0).collect::<Vec<_>>(),
+            "speeds": sp, "period_mm": p.pc_period(i), "harmonics": harmonics, "arms": {"off": per_arm(false), "on": per_arm(true)}}));
+    }
     let tid: serde_json::Map<String, Value> = p.pc()?.tables.iter().map(|(n, t)| (n.clone(), json!(tables_id(t)))).collect();
-    let rep = json!({"schema": 3, "type": "verify", "session": stamp, "rows": strokes, "summary": rows,
+    let rep = json!({"schema": 3, "type": "verify", "session": stamp, "rows": strokes, "summary": rows, "spectra": spectra,
+                     "sweep": null, "worse": null, "unreadable": null, "disturbed": null, "moves": null,
                      "repeats": repeats, "arms": ["off", "on"], "reference": "off", "by_arm": {"on": on_arm},
                      "motor_harmonics": p.pc()?.steppers.iter().map(|s| (s.name.clone(), json!(harmonics))).collect::<serde_json::Map<_, _>>(),
                      "groups": {}, "where": {}, "link": {}, "tables_id": tid, "meta": p.pc_meta(),
                      "off_um": off, "on_um": on, "change_pct": change});
     let fname = format!("verify-{stamp}.json");
     let _ = std::fs::write(format!("{dir}/{fname}"), serde_json::to_string_pretty(&rep).unwrap());
-    p.pc_mut()?.last_report_name = Some(fname);
+    p.pc_mut()?.last_report_name = Some(fname.clone());
     p.pc_mut()?.last_report = Some(rep);
+    // the run's outcome names its report (the report is written after the run ended)
+    if let Some(r) = p.pc_mut()?.last_run.as_mut() {
+        r["report"] = json!(fname);
+    }
     Ok(())
 }
 
@@ -1583,6 +1657,121 @@ impl Printer {
         };
         Err(format!("phase correction {mode} stopped on request after {done} of {total} points{tail}"))
     }
+}
+
+// ---- the plugin's verification statistics (metrics.py and verify.compare())
+
+const T95: [f64; 20] = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086];
+
+/// ln(on/off) per block -> (change, [lo, hi]): the geometric mean change with a 95 % t interval.
+fn log_ratio_ci(lr: &[f64]) -> (Value, Value) {
+    let n = lr.len();
+    if n == 0 {
+        return (Value::Null, json!([null, null]));
+    }
+    let mean = lr.iter().sum::<f64>() / n as f64;
+    if n < 2 {
+        return (json!(mean.exp() - 1.0), json!([null, null]));
+    }
+    let sd = (lr.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt();
+    let df = n - 1;
+    let t = if df <= T95.len() { T95[df - 1] } else { 1.96 + 2.4 / df as f64 };
+    let half = t * sd / (n as f64).sqrt();
+    (json!(mean.exp() - 1.0), json!([(mean - half).exp() - 1.0, (mean + half).exp() - 1.0]))
+}
+
+/// The mean of y over ln(speed) (trapezoids).
+fn log_avg(pts: &[(f64, f64)]) -> Option<f64> {
+    let mut p: Vec<(f64, f64)> = pts.iter().copied().filter(|q| q.0 > 0.0).collect();
+    p.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    if p.is_empty() {
+        return None;
+    }
+    if p.len() == 1 || p[p.len() - 1].0 == p[0].0 {
+        return Some(p.iter().map(|q| q.1).sum::<f64>() / p.len() as f64);
+    }
+    let a: f64 = p.windows(2).map(|w| (w[0].1 + w[1].1) / 2.0 * (w[1].0 / w[0].0).ln()).sum();
+    Some(a / (p[p.len() - 1].0 / p[0].0).ln())
+}
+
+/// verify.compare(): per speed the paired change of the arm against "off" (a block = a repeat, its two
+/// directions' log ratios averaged), the overall change, the weakest and best speed, the total.
+fn compare(rows: &[Value], name: &str, speeds: &[f64], metric: &str) -> Value {
+    // (rep, speed) -> [(off, on)] for the same repeat, speed and direction
+    let mut val: BTreeMap<(i64, u64, i64, bool), f64> = BTreeMap::new();
+    for r in rows.iter().filter(|r| r["stepper"] == json!(name)) {
+        let Some(x) = r[metric].as_f64() else { continue };
+        let key = (r["rep"].as_i64().unwrap_or(0), (r["speed"].as_f64().unwrap_or(0.0) * 1000.0) as u64, r["dir"].as_i64().unwrap_or(0), r["arm"] == json!("on"));
+        val.insert(key, x);
+    }
+    let mut pairs: BTreeMap<(i64, u64), Vec<(f64, f64)>> = BTreeMap::new();
+    for (&(k, v, d, on), &x) in &val {
+        if on {
+            continue;
+        }
+        if let Some(&y) = val.get(&(k, v, d, true)) {
+            if x > 0.0 && y > 0.0 {
+                pairs.entry((k, v)).or_default().push((x, y));
+            }
+        }
+    }
+    let mut cells = Vec::new();
+    let mut allr = Vec::new();
+    for &v in speeds {
+        let vk = (v * 1000.0) as u64;
+        let mut lr = Vec::new();
+        let (mut offs, mut ons) = (Vec::new(), Vec::new());
+        for ((_, sv), p) in &pairs {
+            if *sv != vk {
+                continue;
+            }
+            lr.push(p.iter().map(|(x, y)| (y / x).ln()).sum::<f64>() / p.len() as f64);
+            offs.extend(p.iter().map(|q| q.0));
+            ons.extend(p.iter().map(|q| q.1));
+        }
+        allr.extend(lr.iter().copied());
+        let mean = |v: &Vec<f64>| if v.is_empty() { Value::Null } else { json!(v.iter().sum::<f64>() / v.len() as f64) };
+        let (change, ci) = log_ratio_ci(&lr);
+        cells.push(json!({"speed": v, "pairs": offs.len(), "blocks": lr.len(), "off_um": mean(&offs), "on_um": mean(&ons),
+                          "change": change, "ci": ci}));
+    }
+    let overall = if allr.is_empty() { Value::Null } else { json!((allr.iter().sum::<f64>() / allr.len() as f64).exp() - 1.0) };
+    let mut out = json!({"cells": cells, "overall": overall});
+    // metrics.summarize(): the weakest and the best speed
+    let valid: Vec<&Value> = cells.iter().filter(|c| c["change"].is_f64() && c["off_um"].is_f64() && c["on_um"].is_f64()).collect();
+    if !valid.is_empty() {
+        let pick = |c: &Value| json!({"speed": c["speed"], "change": c["change"], "off_um": c["off_um"], "on_um": c["on_um"]});
+        let ch = |c: &&Value| c["change"].as_f64().unwrap_or(0.0);
+        let worst = valid.iter().copied().max_by(|a, b| ch(a).partial_cmp(&ch(b)).unwrap()).unwrap();
+        let best = valid.iter().copied().min_by(|a, b| ch(a).partial_cmp(&ch(b)).unwrap()).unwrap();
+        out["worst"] = pick(worst);
+        out["best"] = pick(best);
+    }
+    // total: per repeat block the log-speed averages, then their log ratio's mean and interval
+    let reps: std::collections::BTreeSet<i64> = pairs.keys().map(|k| k.0).collect();
+    let (mut lr, mut offs, mut ons) = (Vec::new(), Vec::new(), Vec::new());
+    for k in reps {
+        let sp: Vec<(f64, &Vec<(f64, f64)>)> =
+            speeds.iter().filter_map(|&v| pairs.get(&(k, (v * 1000.0) as u64)).map(|p| (v, p))).collect();
+        let off = log_avg(&sp.iter().map(|(v, p)| (*v, p.iter().map(|q| q.0).sum::<f64>() / p.len() as f64)).collect::<Vec<_>>());
+        let on = log_avg(&sp.iter().map(|(v, p)| (*v, p.iter().map(|q| q.1).sum::<f64>() / p.len() as f64)).collect::<Vec<_>>());
+        if let (Some(a), Some(b)) = (off, on) {
+            if a > 0.0 && b > 0.0 {
+                lr.push((b / a).ln());
+                offs.push(a);
+                ons.push(b);
+            }
+        }
+    }
+    let (change, ci) = log_ratio_ci(&lr);
+    let m = |v: &Vec<f64>| if v.is_empty() { Value::Null } else { json!(v.iter().sum::<f64>() / v.len() as f64) };
+    out["total"] = json!({"change": change, "ci": ci, "off_um": m(&offs), "on_um": m(&ons)});
+    out
+}
+
+/// The log bins of the saved spectra (numpy.geomspace(15, 1500, 101)).
+fn spec_edges() -> Vec<f64> {
+    (0..101).map(|i| SPEC_LO * (SPEC_HI / SPEC_LO).powf(i as f64 / 100.0)).collect()
 }
 
 /// A table at speed `v`: polar interpolation, end values held (as the filter does).
