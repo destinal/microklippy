@@ -1125,6 +1125,7 @@ impl Printer {
             ("verify_heater", true) => {}
             ("fan", false) => self.load_fan(name)?,
             ("heater_fan", true) => self.load_heater_fan(name)?,
+            ("fan_generic", true) => self.load_fan_generic(name)?,
             ("temperature_fan", true) => self.load_temperature_fan(name)?,
             ("temperature_sensor", true) => self.load_temperature_sensor(name)?,
             ("output_pin", true) => self.load_output_pin(name)?,
@@ -1185,7 +1186,8 @@ impl Printer {
             ("fan_feedback", false) if self.profile.creality => self.load_fan_feedback(name)?,
             ("bl24c16f", _) if self.profile.creality => self.load_bl24c16f(name)?,
             ("respond", false) => self.load_respond(name)?,
-            ("save_variables" | "force_move" | "firmware_retraction" | "skew_correction", _) if !self.allow_unported => {
+            ("save_variables", false) => self.load_save_variables(name)?,
+            ("force_move" | "firmware_retraction" | "skew_correction", _) if !self.allow_unported => {
                 return Err(self.unported(name));
             }
             _ => {
@@ -2189,8 +2191,9 @@ impl Printer {
     /// Hands the motion core its steppers and enable pins.
     pub fn setup_motion(&mut self) {
         let mut enable_index = std::collections::HashMap::new();
+        let fan_enables: Vec<usize> = self.obj.fans.iter().filter_map(|f| f.enable).collect();
         for (i, d) in self.douts.iter_mut().enumerate() {
-            if !d.shared_enable {
+            if !d.shared_enable && !fan_enables.contains(&i) {
                 continue;
             }
             let idx = enable_index.len();
@@ -2245,6 +2248,7 @@ impl Printer {
                 kick_start: mkl_time::secs(f.kick_start_time),
                 last_clock: p.last_clock,
                 more,
+                enable: f.enable.and_then(|d| enable_index.get(&d).copied()),
             };
             let _ = self.to_motion.send(MotionIn::Cmd(ToMotion::AddFan(setup)));
         }

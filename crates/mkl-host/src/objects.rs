@@ -95,6 +95,14 @@ pub struct FanCfg {
     pub kick_start_time: f64,
     pub off_below: f64,
     pub last_value: f64,
+    /// enable_pin: a digital output (Printer::douts) switched on with the fan
+    pub enable: Option<usize>,
+}
+
+/// [fan_generic NAME]
+pub struct GenericFan {
+    pub name: String,
+    pub fan: usize,
 }
 
 /// [temperature_fan NAME]
@@ -202,6 +210,8 @@ pub struct Objects {
     pub fans: Vec<FanCfg>,
     pub temp_fans: Vec<TempFan>,
     pub heater_fans: Vec<HeaterFan>,
+    pub generic_fans: Vec<GenericFan>,
+    pub save_variables: Option<crate::save_variables::SaveVariables>,
     pub output_pins: Vec<OutputPin>,
     pub multi_pins: Vec<(String, Vec<String>)>,
     pub filament: Vec<FilamentSensor>,
@@ -438,9 +448,15 @@ impl Printer {
             o.motion_fan = true;
             pwms.push(pwm);
         }
-        if self.cfg.get(sec, "enable_pin").is_some() {
-            return Err("fan enable_pin is not supported yet".into());
-        }
+        // enable_pin: on while the fan turns (fan.Fan._apply_speed())
+        let enable = match self.cfg.get(sec, "enable_pin").map(|s| s.to_string()) {
+            Some(pin) => {
+                let d = self.setup_digital_out(&pin, false)?;
+                self.douts[d].max_duration = 0.;
+                Some(d)
+            }
+            None => None,
+        };
         let _ = self.cfg.get(sec, "tachometer_pin");
         let idx = self.obj.fans.len();
         self.obj.fans.push(FanCfg {
@@ -451,6 +467,7 @@ impl Printer {
             kick_start_time,
             off_below,
             last_value: 0.,
+            enable,
         });
         Ok(idx)
     }
@@ -464,7 +481,7 @@ impl Printer {
             |p, g| {
                 let s = g.get_float(p, "S", Some(255.))?;
                 let v = s.clamp(0., 255.) / 255.;
-                p.fan_at_last_move(p.part_fan.unwrap(), v as f32);
+                p.fan_request(p.part_fan.unwrap(), v);
                 Ok(())
             },
             false,
@@ -473,13 +490,42 @@ impl Printer {
         self.register_command(
             "M107",
             |p, _| {
-                p.fan_at_last_move(p.part_fan.unwrap(), 0.);
+                p.fan_request(p.part_fan.unwrap(), 0.);
                 Ok(())
             },
             false,
             None,
         )?;
         Ok(())
+    }
+
+    /// fan.set_speed_from_command(): at the end of the queued moves; the status shows the
+    /// requested speed (last_req_value) at once.
+    pub fn fan_request(&mut self, fan: usize, value: f64) {
+        let f = &mut self.obj.fans[fan];
+        let v = if value < f.off_below { 0. } else { value };
+        f.last_value = (v * f.max_power).clamp(0., f.max_power);
+        let m = f.motion;
+        self.fan_at_last_move(m, value as f32);
+    }
+
+    /// [fan_generic NAME]: a fan set by SET_FAN_SPEED (fan_generic.py, mainline v0.14).
+    pub fn load_fan_generic(&mut self, sec: &str) -> PResult<()> {
+        let fan = self.setup_fan_cfg(sec, 0.)?;
+        let fan_name = sec.split_whitespace().last().unwrap_or("").to_string();
+        let i = self.obj.generic_fans.len();
+        self.obj.generic_fans.push(GenericFan {
+            name: sec.to_string(),
+            fan,
+        });
+        self.register_mux_command(
+            "SET_FAN_SPEED",
+            "FAN",
+            Some(&fan_name),
+            cmd_set_fan_speed,
+            i,
+            Some("Sets the speed of a fan"),
+        )
     }
 
     /// [heater_fan NAME]
@@ -617,6 +663,7 @@ impl Printer {
             kick_start_time: 0.,
             off_below: 0.,
             last_value: value,
+            enable: None,
         });
         let name = sec.split_whitespace().last().unwrap_or("").to_string();
         let idx = self.obj.output_pins.len();
@@ -1018,6 +1065,17 @@ impl Printer {
                 ("target", Value::Float(f.target)),
             ]));
         }
+        if name == "save_variables" {
+            if let Some(v) = self.save_variables_status() {
+                return Some(v);
+            }
+        }
+        if let Some(f) = self.obj.generic_fans.iter().find(|f| f.name == name) {
+            return Some(Value::dict(vec![
+                ("speed", Value::Float(self.obj.fans[f.fan].last_value)),
+                ("rpm", Value::None),
+            ]));
+        }
         if let Some(f) = self.obj.heater_fans.iter().find(|f| f.name == name) {
             return Some(Value::dict(vec![
                 ("speed", Value::Float(self.obj.fans[f.fan].last_value)),
@@ -1093,6 +1151,12 @@ impl Printer {
         }
         for f in &self.obj.heater_fans {
             v.push(f.name.clone());
+        }
+        for f in &self.obj.generic_fans {
+            v.push(f.name.clone());
+        }
+        if self.obj.save_variables.is_some() {
+            v.push("save_variables".into());
         }
         for o in &self.obj.output_pins {
             v.push(o.name.clone());
@@ -1276,6 +1340,22 @@ fn cmd_set_pin(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     p.obj.fans[fan].last_value = value;
     let m = p.obj.fans[fan].motion;
     p.fan_at_last_move(m, value as f32);
+    Ok(())
+}
+
+/// SET_FAN_SPEED FAN= SPEED= (fan_generic). TEMPLATE needs display templates, not ported yet.
+fn cmd_set_fan_speed(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let speed = g.get_raw("SPEED").is_some();
+    let template = g.get_raw("TEMPLATE").is_some();
+    if speed == template {
+        return Err("SET_FAN_SPEED must specify SPEED or TEMPLATE".into());
+    }
+    if template {
+        return Err("SET_FAN_SPEED TEMPLATE is not supported yet".into());
+    }
+    let value = g.get_float_lim(p, "SPEED", None, Some(0.), None, None, None)?;
+    let fan = p.obj.generic_fans[g.arg].fan;
+    p.fan_request(fan, value);
     Ok(())
 }
 

@@ -876,6 +876,14 @@ impl MotionCore {
         }
         let mut pt = print_time.max(f.last_time + FAN_MIN_TIME);
         let max_power = f.s.max_power;
+        if let Some(e) = f.s.enable {
+            if value > 0.0 && f.last_value == 0.0 {
+                self.set_digital(e, pt, true);
+            } else if value == 0.0 && f.last_value > 0.0 {
+                self.set_digital(e, pt, false);
+            }
+        }
+        let f = &self.fans[fan];
         if value > 0.0 && value < max_power && f.s.kick_start > 0 && (f.last_value == 0.0 || value - f.last_value > 0.5) {
             self.fan_pwm(fan, pt, max_power);
             pt += self.fans[fan].s.kick_start;
@@ -1112,7 +1120,16 @@ impl MotionCore {
                     let msgs = match self.boards[board].dict.decode_payload(&payload) {
                         Ok(m) => m,
                         Err(e) => {
-                            self.send_up(FromMotion::Warning(format!("MCU '{}': {e}", self.boards[board].name)));
+                            // serialhdl: a message the default dictionary doesn't know while the
+                            // board is identified is only a debug line (a board configured by an
+                            // earlier host keeps sending its reports until it is restarted)
+                            if self.boards[board].dict.version.is_empty() {
+                                if self.debug {
+                                    eprintln!("MCU '{}': {e} while identifying", self.boards[board].name);
+                                }
+                            } else {
+                                self.send_up(FromMotion::Warning(format!("MCU '{}': {e}", self.boards[board].name)));
+                            }
                             continue;
                         }
                     };

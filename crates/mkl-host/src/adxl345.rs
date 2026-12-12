@@ -59,6 +59,9 @@ pub struct Spi {
     pub queue: Queue,
     /// spi_set_software_bus / spi_set_bus, sent from the config callbacks
     pub bus_cmd: String,
+    /// software SPI: spi_set_sw_bus with pulse_ticks where the board has it (config_fmt_ticks)
+    pub sw_ticks_cmd: Option<String>,
+    pub speed: i64,
 }
 
 /// ClockSyncRegression: the board's clock as a linear function of the chip's sample count.
@@ -215,6 +218,12 @@ impl Printer {
                 .config_cmds
                 .push(format!("config_spi oid={oid} pin={pin} cs_active_high=0"));
         }
+        let sw_ticks_cmd = sw.as_ref().map(|p| {
+            format!(
+                "spi_set_sw_bus oid={oid} miso_pin={} mosi_pin={} sclk_pin={} mode={mode} pulse_ticks=",
+                p[0], p[1], p[2]
+            )
+        });
         let bus_cmd = match sw {
             Some(p) => format!(
                 "spi_set_software_bus oid={oid} miso_pin={} mosi_pin={} sclk_pin={} mode={mode} rate={speed}",
@@ -232,6 +241,8 @@ impl Printer {
             oid,
             queue,
             bus_cmd,
+            sw_ticks_cmd,
+            speed,
         });
         let i = self.accel.spis.len() - 1;
         self.mcus[mcu].callbacks.push(crate::printer::Cb::Spi(i));
@@ -239,8 +250,19 @@ impl Printer {
     }
 
     /// The SPI bus set-up from the board's config callbacks (MCU_SPI.build_config()).
+    /// Software SPI: Klipper's (and Kalico's) firmware since 2024 has spi_set_sw_bus with the
+    /// clock's half period in ticks; older builds (Creality's) only spi_set_software_bus.
     pub fn spi_build_config(&mut self, i: usize) {
-        let (mcu, cmd) = (self.accel.spis[i].mcu, self.accel.spis[i].bus_cmd.clone());
+        let s = &self.accel.spis[i];
+        let (mcu, mut cmd) = (s.mcu, s.bus_cmd.clone());
+        if let Some(t) = &s.sw_ticks_cmd {
+            let m = &self.mcus[mcu];
+            let fmt = "spi_set_sw_bus oid=%c miso_pin=%u mosi_pin=%u sclk_pin=%u mode=%u pulse_ticks=%u";
+            if m.dict.lookup_command(fmt).is_ok() {
+                let pulse_ticks = m.seconds_to_clock(1. / s.speed as f64);
+                cmd = format!("{t}{pulse_ticks}");
+            }
+        }
         self.mcus[mcu].config_cmds.push(cmd);
     }
 

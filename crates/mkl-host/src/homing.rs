@@ -155,6 +155,8 @@ pub fn cmd_g28(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                 .collect(),
         ),
     );
+    // rawparams (mainline since v0.12, and Kalico): the G28 line's parameters as written
+    names.insert("rawparams".to_string(), mkl_jinja::Value::from(g.raw_params()));
     p.homing_override.as_mut().unwrap().in_script = true;
     let r = p.render_template(tmpl, names).and_then(|s| p.run_script(&s));
     p.homing_override.as_mut().unwrap().in_script = false;

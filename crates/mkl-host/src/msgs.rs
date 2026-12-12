@@ -54,6 +54,8 @@ pub struct FanSetup {
     pub last_clock: u64,
     /// More pins switched together with the first (multi_pin): (board, oid, queue, last clock).
     pub more: Vec<(BoardId, u8, Queue, u64)>,
+    /// enable_pin: index into the enable pins (EnableSetup) sent before
+    pub enable: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
