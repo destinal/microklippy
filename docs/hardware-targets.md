@@ -178,14 +178,16 @@ no Python, and the vendor's programs keep talking to it over Klippy's socket.
 | **Ingenic X2000E** | K1, K1C, K1 SE, K1 Max; Nebula Pad printers (Ender-3 V3 KE, CR-10 SE, Ender-3 V3 SE kit, Ender-5 Max) | 32-bit little-endian MIPS (MIPS32r5), hard float FP-XX, **NaN-2008**; static **musl** build (see 2.3) | 2 x XBurst2 at 1.2 GHz, plus a small XBurst0 core [not checked] | 256 MiB [read] | **built and tested** on scribbler's emulated K1C (1.3.3.46, section 2.2); the KE port is in progress; not yet run on a real printer |
 | **Ingenic X2600** | FlashForge Creator 5, Creator 5 Pro (stock, and OpenCreator from Scratch) | as the X2000E: 32-bit MIPS, XBurst2 | 2 x XBurst2, as the X2000E's [read]; plus a small RISC-V core [read]; clock not checked | 512 MiB on a real Creator 5 (X2600H) [read]; the X2600E has 256 MiB [read] | **not yet**; the MIPS build should run unchanged, but that hasn't been tried |
 | **Allwinner T113** | Hi, Ender-3 V4, K2, K2 Pro, K2 Plus, K3, SPARKX i7 and i8 | 32-bit ARMv7-A, hard float (armhf); `armv7-unknown-linux-gnueabihf` or `-musleabihf` | 2 x Cortex-A7 up to 1.2 GHz [not checked]; the T113-i also has a C906 RISC-V core, which runs the main controller's firmware on the SPARKX i8's own board [read] | T113-S4 (SPARKX i7): 256 MiB in the package [read]; Hi and V4: 512 MiB in the device tree, unconfirmed [read]; K2, K3: unknown | **not yet** |
-| **Allwinner H616** | Sovol SV08; BigTreeTech CB1 (and the Pad 7 built on it) | 64-bit ARMv8-A; `aarch64-unknown-linux-gnu` | 4 x Cortex-A53, about 1.5 GHz [not checked] | 1 GB (SV08: likely, from a retailer page) [read] | **not yet** |
-| **Rockchip RK3328** | QIDI Plus 4 (Makerbase MKS Pi board) | 64-bit ARMv8-A; `aarch64` | 4 x Cortex-A53, about 1.5 GHz [not checked] | not checked | **not yet** |
-| **Rockchip RK3562** | Snapmaker U1 | 64-bit ARMv8-A; `aarch64` | 4 x Cortex-A53 [read], up to 2.0 GHz [not checked] | 1 GiB DDR3L [read] | **not yet** |
-| **Raspberry Pi 3 / 4 / 5** | any Klipper printer | `aarch64` on a 64-bit OS, `armv7` on a 32-bit one | Pi 3: 4 x A53 at 1.2 GHz (3B+ 1.4 GHz); Pi 4: 4 x A72 at 1.5-1.8 GHz; Pi 5: 4 x A76 at 2.4 GHz [vendor] | 1 GB (Pi 3); 1-8 GB (Pi 4); 1-16 GB (Pi 5) [vendor] | **not yet** |
-| **Generic SBCs, x86-64 PCs** | any Klipper printer | `aarch64`, `armv7` or `x86_64` Linux | - | - | **x86-64: built and tested**: it's the desktop build that passed phases 1 and 2; ARM: not yet |
+| **Allwinner H616** | Sovol SV08; BigTreeTech CB1 (and the Pad 7 built on it) | 64-bit ARMv8-A; static **musl** build, `aarch64-unknown-linux-musl` (`tools/build-aarch64.sh`) | 4 x Cortex-A53, about 1.5 GHz [not checked] | 1 GB (SV08: likely, from a retailer page) [read] | **built and run** on scribbler's emulated CB1 (BTT's CB1 image), in Klipper's place (started by hand, the Klipper service stopped) with Moonraker and Mainsail, driving an emulated Octopus with Klipper v0.14 firmware (the phase-correction work, section 2.3); not yet on a real board; the SV08 not tried |
+| **Rockchip RK3328** | QIDI Plus 4 (Makerbase MKS Pi board) | 64-bit ARMv8-A; `aarch64` | 4 x Cortex-A53, about 1.5 GHz [not checked] | not checked | **the aarch64 build should run**; not tried |
+| **Rockchip RK3562** | Snapmaker U1 | 64-bit ARMv8-A; `aarch64` | 4 x Cortex-A53 [read], up to 2.0 GHz [not checked] | 1 GiB DDR3L [read] | **the aarch64 build should run**, but the U1's changed MCU commands need a profile first; not tried |
+| **Raspberry Pi 3 / 4 / 5** | any Klipper printer | `aarch64` on a 64-bit OS, `armv7` on a 32-bit one | Pi 3: 4 x A53 at 1.2 GHz (3B+ 1.4 GHz); Pi 4: 4 x A72 at 1.5-1.8 GHz; Pi 5: 4 x A76 at 2.4 GHz [vendor] | 1 GB (Pi 3); 1-8 GB (Pi 4); 1-16 GB (Pi 5) [vendor] | **aarch64: built and run** on scribbler's emulated Pi 3 Model B (MainsailOS 3.0.2, 64-bit) as the Klipper service, with Mainsail, an emulated Octopus and a print ([getting-started-pi.md](getting-started-pi.md)); not yet on a real Pi; Pi 4 and 5 not tried; `armv7`: not built |
+| **Generic SBCs, x86-64 PCs** | any Klipper printer | `aarch64`, `armv7` or `x86_64` Linux | - | - | **x86-64: built and tested**: it's the desktop build that passed phases 1 and 2; aarch64: the build above; `armv7`: not built |
 
-The ARM targets are ordinary Rust targets, so building for them should be
-routine. Until someone builds and runs them, they're marked "not yet". On
+The 64-bit ARM build (`tools/build-aarch64.sh`, static musl, the same pinned
+compiler as the MIPS build) has run on two emulated computers, the CB1 and
+the Pi 3B; the 32-bit ARM targets are ordinary Rust targets too, but nobody
+has built them yet, so they're marked "not yet". On
 the printers that run stock vendor software, whether microklippy can stand
 in for Klippy depends on the vendor's changes more than on the chip. The
 survey graded each printer, and the summary is in
@@ -301,15 +303,29 @@ about 2.5 times less CPU for it.
   - On the Hi, the K2 line and the SPARKX printers, closed vendor modules
     (closed-loop motor control, RS-485 transports, the K2's own planner)
     set the limit, not the chip.
-- **H616, RK3328, RK3562 (64-bit ARM).** Four A53 cores and 1 GB are
-  plenty for microklippy beside Moonraker and the vendor's programs. The
-  SV08 and the stock Creator 5 are near mainline; the U1 changes Klipper's
-  MCU commands, so it needs a large profile.
+- **H616, RK3328, RK3562 (64-bit ARM).**
+  - The build is static musl (`aarch64-unknown-linux-musl`), linked by
+    zig, so it doesn't depend on the system's C library. It first ran on
+    the emulated CB1 for the phase-correction port, as an ordinary program
+    with Moonraker on its socket. That work also added Klipper v0.14's
+    firmware messages (the batched `query_analog_in`, the ADXL345's bulk
+    sensor protocol), `temperature_host` and the STM32F4's temperature
+    calibration, on the branch `phase-correction`.
+  - Four A53 cores and 1 GB are plenty for microklippy beside Moonraker
+    and the vendor's programs. The SV08 and the stock Creator 5 are near
+    mainline; the U1 changes Klipper's MCU commands, so it needs a large
+    profile.
 - **Raspberry Pi and other SBCs.**
   - Use `aarch64` on a 64-bit OS, and `armv7` on a 32-bit OS on a Pi 2 or
     later. Original Pi and Pi Zero boards are ARMv6, which would need
     `arm-unknown-linux-gnueabihf` (not planned).
   - Mainsail and Fluidd work there through Moonraker, as with Klippy.
+  - On a Pi 3B (emulated), `tools/pi/mkl-install.sh` runs microklippy as the
+    Klipper service through a systemd drop-in, with the service's own
+    arguments; [getting-started-pi.md](getting-started-pi.md) has the steps
+    and what a generic printer can use so far.
+  - The Zero 2 W has the Pi 3's processor family with 512 MB [vendor];
+    nothing has measured microklippy's memory use there yet.
 
 ## 3. Klipper Proxy
 
@@ -341,8 +357,9 @@ to a faster one.
   it's another model.
 - **You build your own printer or run mainline Klipper on a Pi:** for now,
   run the Linux build on the Pi or SBC you have, so that Mainsail and
-  Fluidd keep working. ARM builds are expected to be routine, but none has
-  been built yet.
+  Fluidd keep working. The 64-bit ARM build has run on an emulated Pi 3B
+  and CB1 ([getting-started-pi.md](getting-started-pi.md)), not yet on real
+  hardware, and a generic printer can't use probes or bed meshes yet.
 - **You want a printer host with no Linux at all:** the **ESP32-P4** is the
   target. It has the most step-rate headroom by the estimates (shaped
   CoreXY at 500 mm/s), Ethernet, three CAN controllers, high-speed USB and

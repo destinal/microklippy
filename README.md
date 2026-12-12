@@ -10,6 +10,16 @@ microklippy is derived from [Klipper](https://www.klipper3d.org)
 is free software under the GNU General Public License version 3 (see
 `LICENSE`). Every file that follows Klipper's code says which part.
 
+## Getting started
+
+microklippy hasn't run on a real printer yet: everything below was tested in
+the scribbler emulator. To try it in place of Klipper:
+
+- [on a Creality K1C, K1 or K1 SE](docs/getting-started-k1.md) (Creality's
+  1.3.x firmware; tested on the K1C with 1.3.3.46);
+- [on a Raspberry Pi 3 or Zero 2 W](docs/getting-started-pi.md) running
+  MainsailOS or Raspberry Pi OS (64-bit), with a printer on mainline Klipper.
+
 ## State: phase 2 (motion) done
 
 microklippy prints. On a simulated BigTreeTech Octopus v1.1 running
