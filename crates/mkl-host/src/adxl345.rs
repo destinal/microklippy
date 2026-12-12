@@ -455,8 +455,63 @@ impl Printer {
         samples
     }
 
+    /// Whether the chip's board has Klipper v0.14's bulk sensor protocol (query_adxl345 without a
+    /// clock, sensor_bulk_data and sensor_bulk_status) rather than the older adxl345_data / adxl345_status.
+    fn adxl_bulk(&self, c: usize) -> bool {
+        let mcu = self.accel.spis[self.accel.chips[c].spi].mcu;
+        self.mcus[mcu]
+            .dict
+            .commands
+            .get("query_adxl345")
+            .is_some_and(|cmd| !cmd.params.iter().any(|p| p.name == "clock"))
+    }
+
+    /// bulk_sensor.FixedFreqReader._update_clock() (Klipper v0.14): sensor_bulk_status's sequence and
+    /// buffered bytes (the chip's FIFO included) give the chip's sample count at the board's clock.
+    fn adxl_update_clock_bulk(&mut self, c: usize, is_reset: bool) -> PResult<()> {
+        let (mcu, oid, q) = {
+            let ch = &self.accel.chips[c];
+            let s = &self.accel.spis[ch.spi];
+            (s.mcu, ch.oid, s.queue)
+        };
+        let data = self.mcus[mcu]
+            .dict
+            .encode_text(&format!("query_adxl345_status oid={oid}"))
+            .map_err(|e| e.to_string())?;
+        let p = self.query(mcu, data, "sensor_bulk_status", Some(oid as i64), q, 0, 0)?;
+        let mcu_clock = self.clock32_to_clock64(mcu, p.int("clock") as u32) as i64;
+        let ch = &mut self.accel.chips[c];
+        let seq_diff = (p.int("next_sequence") - ch.last_sequence) & 0xffff;
+        ch.last_sequence += seq_diff;
+        let buffered = p.int("buffered");
+        let po_diff = (p.int("possible_overflows") - ch.last_limit_count) & 0xffff;
+        ch.last_limit_count += po_diff;
+        let duration = p.int("query_ticks");
+        if duration > ch.max_query_duration {
+            // a slow query would skew the clock tracking: skip it
+            let five_us = self.mcus[mcu].seconds_to_clock(0.000005);
+            let ch = &mut self.accel.chips[c];
+            ch.max_query_duration = (2 * ch.max_query_duration).max(five_us);
+            return Ok(());
+        }
+        ch.max_query_duration = 2 * duration;
+        let msg_count = ch.last_sequence * SAMPLES_PER_BLOCK + buffered / BYTES_PER_SAMPLE as i64;
+        // the message counter plus .5 for the reply's inaccuracy and .5 for the chip's own delay
+        let chip_clock = msg_count + 1;
+        let avg = (mcu_clock + duration / 2) as f64;
+        if is_reset {
+            ch.sync.reset(avg, chip_clock as f64);
+        } else {
+            ch.sync.update(avg, chip_clock as f64);
+        }
+        Ok(())
+    }
+
     /// _update_clock()
     fn adxl_update_clock(&mut self, c: usize, minclock: u64) -> PResult<()> {
+        if self.adxl_bulk(c) {
+            return self.adxl_update_clock_bulk(c, false);
+        }
         let (mcu, oid, q) = {
             let ch = &self.accel.chips[c];
             let s = &self.accel.spis[ch.spi];
@@ -528,6 +583,34 @@ impl Printer {
         self.adxl_set_reg(c, REG_BW_RATE, query_rate_code(rate).unwrap_or(0xf))?;
         self.adxl_set_reg(c, REG_FIFO_CTL, SET_FIFO_CTL)?;
         self.accel.chips[c].raw.clear();
+        if self.adxl_bulk(c) {
+            // Klipper v0.14: the bulk reading started at once, then the chip set to measure, then
+            // the clock tracking (adxl345._start_measurements(), FixedFreqReader.note_start())
+            let (mcu, oid, q) = {
+                let ch = &self.accel.chips[c];
+                let s = &self.accel.spis[ch.spi];
+                (s.mcu, ch.oid, s.queue)
+            };
+            let rest_ticks = self.mcus[mcu].seconds_to_clock(4. / rate as f64);
+            let data = self.mcus[mcu]
+                .dict
+                .encode_text(&format!("query_adxl345 oid={oid} rest_ticks={rest_ticks}"))
+                .map_err(|e| e.to_string())?;
+            self.send(mcu, data, 0, 0, q);
+            self.adxl_set_reg(c, REG_POWER_CTL, 0x08)?;
+            let name = self.accel.chips[c].name.clone();
+            crate::klog!("ADXL345 starting '{name}' measurements");
+            let ch = &mut self.accel.chips[c];
+            ch.query_rate = rate;
+            ch.last_sequence = 0;
+            ch.last_limit_count = 0;
+            ch.last_error_count = 0;
+            ch.raw.clear();
+            ch.max_query_duration = 1 << 31;
+            self.adxl_update_clock_bulk(c, true)?;
+            self.accel.chips[c].max_query_duration = 1 << 31;
+            return Ok(());
+        }
         let (mcu, oid, q) = {
             let ch = &self.accel.chips[c];
             let s = &self.accel.spis[ch.spi];
@@ -569,6 +652,20 @@ impl Printer {
             let s = &self.accel.spis[ch.spi];
             (s.mcu, ch.oid, s.queue)
         };
+        if self.adxl_bulk(c) {
+            // Klipper v0.14: the chip out of measuring, the bulk reading halted (acknowledged)
+            let r1 = self.adxl_set_reg(c, REG_POWER_CTL, 0x00);
+            let data = self.mcus[mcu]
+                .dict
+                .encode_text(&format!("query_adxl345 oid={oid} rest_ticks=0"))
+                .map_err(|e| e.to_string())?;
+            let r2 = self.send_acked(mcu, data, q, 2 * HOST_HZ);
+            self.accel.chips[c].query_rate = 0;
+            self.accel.chips[c].raw.clear();
+            let name = self.accel.chips[c].name.clone();
+            crate::klog!("ADXL345 finished '{name}' measurements");
+            return r1.and(r2);
+        }
         let data = self.mcus[mcu]
             .dict
             .encode_text(&format!("query_adxl345 oid={oid} clock=0 rest_ticks=0"))
