@@ -123,6 +123,29 @@ gauge that never triggers no longer drives the nozzle 25 mm into the bed,
 the automatic Z offset uses all four of its points, and others); each one
 is listed in modules.md, 3.5.
 
+### Mainline Klipper v0.14 as the core
+
+The core now follows mainline Klipper v0.14 for probing and bed meshes
+(`probe`, `manual_probe`, `bed_mesh`, `bltouch`), with what Creality's
+printers do differently kept behind their profiles
+(docs/architecture/modules.md, 3.6). Checked in scribbler, each print's
+first layer measured where the plastic really went:
+
+- **A Raspberry Pi 3B with a BigTreeTech Octopus on Klipper v0.14**
+  (MainsailOS 3.0.2), a BLTouch homing Z and probing a 5 x 5 mesh: G28 by
+  probing, `PROBE` and `BED_MESH_CALIBRATE` give the same answers, the same
+  probe status and the same SAVE_CONFIG block as Klipper v0.14 on the same
+  printer, and a print's first layer lies where Klipper's does.
+- **The K1C and the KE on Creality's firmware**, after the change: homing,
+  the meshes (prtouch on the K1C, the CR-Touch on the KE) and prints from the
+  screen and through the API match stock; on the K1C, a print's first layer
+  lies at the same height as stock's, and a power-loss resume continues at
+  the same height as stock's resume.
+- **A K1C whose boards run Kalico's own firmware**, with crearmbian's
+  configuration (the mainline profile): ready, homing with crearmbian's
+  manual Z, `ACCELEROMETER_QUERY`, `SHAPER_CALIBRATE` and a print whose first
+  layer lies at the G-code's 0.2 mm.
+
 ## State: phase 2 (motion) done
 
 microklippy prints. On a simulated BigTreeTech Octopus v1.1 running
