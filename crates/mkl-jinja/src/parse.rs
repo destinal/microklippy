@@ -227,6 +227,16 @@ impl P {
     fn is_name(&self, n: &str) -> bool {
         matches!(self.peek(), Some(Tok::Name(x)) if x == n)
     }
+    /// After a test's name: does an argument without parentheses follow? As Jinja: a name
+    /// (not else, or, and), a string, a number, a list or a dict.
+    fn test_arg_follows(&self) -> bool {
+        match self.peek() {
+            Some(Tok::Name(n)) => !matches!(n.as_str(), "else" | "or" | "and"),
+            Some(Tok::Int(_)) | Some(Tok::Float(_)) | Some(Tok::Str(_)) => true,
+            Some(Tok::Op(o)) => matches!(*o, "[" | "{"),
+            None => false,
+        }
+    }
     fn eat_op(&mut self, op: &str) -> bool {
         if self.is_op(op) {
             self.pos += 1;
@@ -407,8 +417,11 @@ impl P {
                 if self.is_op("(") {
                     self.pos += 1;
                     args = self.call_args()?.0;
-                } else if matches!(self.peek(), Some(Tok::Int(_)) | Some(Tok::Float(_)) | Some(Tok::Str(_))) {
-                    args.push(self.primary()?);
+                } else if self.test_arg_follows() {
+                    // Jinja's parse_test(): one argument without parentheses (`x is in [1, 2]`,
+                    // `x is divisibleby 3`, `x is sameas y`), a primary with its postfix
+                    let a = self.primary()?;
+                    args.push(self.postfix(a)?);
                 }
                 e = Expr::Test(Box::new(e), name, args, neg);
             } else {
