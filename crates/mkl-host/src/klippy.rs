@@ -511,6 +511,10 @@ impl Printer {
                     ("status", status),
                 ])))
             }
+            m if m.starts_with("phase_correction/") && self.pc.is_some() => match self.pc_endpoint(m, params) {
+                Some(r) => r.map(Some),
+                None => Err(self.cx("key184", &format!("webhooks: No registered callback for path '{m}'"), &[m], None)),
+            },
             _ => match self.vendor_endpoint(client, id, method, params)? {
                 // answered later (a script waiting for the G-code mutex)
                 Some(Value::Undefined) => Ok(None),
@@ -544,6 +548,7 @@ impl Printer {
         .map(|s| s.to_string())
         .collect();
         v.extend(self.vendor_endpoint_names());
+        v.extend(self.pc_endpoint_names());
         v
     }
 

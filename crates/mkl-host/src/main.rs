@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 // microklippy: a Klipper host without Python. Takes klippy.py's command line
 // (printer.cfg, -l LOG, -a SOCKET), so that a vendor's start script can run
 // it in Klippy's place, and keeps the desktop options of the bench.

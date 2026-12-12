@@ -148,6 +148,20 @@ pub struct PhaseCorrection {
     pub last_report: Option<Value>,
     /// auto_enable has been done (at the end of the first homing)
     pub auto_done: bool,
+    // ---- for the status object the panels read (the plugin's printer.phase_correction)
+    /// the motor being calibrated
+    pub calibrating: Option<String>,
+    /// while a measurement runs: mode, stepper, index, total, speed, dir, elapsed, eta, speeds
+    pub progress: Option<Value>,
+    /// the last measurements (at most 96, newest last)
+    pub recent: Vec<Value>,
+    /// the newest report's file name, and the last measurement's outcome
+    pub last_report_name: Option<String>,
+    pub last_run: Option<Value>,
+    /// a stop asked for over the API (phase_correction/stop): the measurement ends before its next point
+    pub stop: bool,
+    /// when the measurement started (host seconds)
+    pub started: f64,
 }
 
 fn wrap(x: f64) -> f64 {
@@ -239,6 +253,13 @@ impl Printer {
             results_dir,
             last_report: None,
             auto_done: false,
+            calibrating: None,
+            progress: None,
+            recent: Vec::new(),
+            last_report_name: None,
+            last_run: None,
+            stop: false,
+            started: 0.0,
         };
         self.pc = Some(Box::new(pc));
         self.pc_pending_names = names;
@@ -782,7 +803,35 @@ fn fit(p: &[C], a: &[C]) -> (C, C, f64) {
     (d, g, rms)
 }
 
-fn cmd_status(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
+fn cmd_status(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    // MSCNT=1: each motor's driver counter against the angle the correction would use here (standstill)
+    if g.get_int(p, "MSCNT", Some(0))? != 0 {
+        p.wait_moves();
+        for i in 0..p.pc()?.steppers.len() {
+            let (drv, st, name) = {
+                let s = &p.pc()?.steppers[i];
+                (s.drv, s.st, s.name.clone())
+            };
+            let mscnt = p.tmc_reg_read(drv, "MSCNT")? & 0x3ff;
+            let state = p.sync(Some((p.steppers[st].motion, 0)));
+            let step = p.pc_step_dist(i);
+            // the position the filter sees: commanded, from its origin, in steps
+            let pos_steps = (state.commanded_pos - state.origin) as f64 * 1e-9 / step;
+            let line = match p.pc_angle_at_mcu(i, pos_steps) {
+                Some(a) => {
+                    let pred = (a / TAU * 1024.0).rem_euclid(1024.0);
+                    format!(
+                        "{name}: MSCNT {mscnt}, predicted {pred:.1} (error {:.1} counts); board position {}, commanded {:.4} steps from the origin",
+                        wrap(mscnt as f64 - pred),
+                        state.mcu_pos,
+                        pos_steps
+                    )
+                }
+                None => format!("{name}: MSCNT {mscnt}, no reference"),
+            };
+            p.respond_info(&line, true);
+        }
+    }
     let pc = p.pc()?;
     let mut lines = vec![format!(
         "phase correction (microklippy): {}, profile {} ({} motor(s)), harmonics {:?}, step compression {:.1} us when on",
@@ -873,13 +922,16 @@ fn cmd_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let accel = p.pc()?.calibration_accel;
     p.set_velocity_limit(lim.0, lim.1.max(accel).max(5000.0), lim.2, 0.0);
     let mut report = Vec::new();
+    let mut per_stepper: BTreeMap<String, Value> = BTreeMap::new();
     let mut new_tables: BTreeMap<String, Tables> = BTreeMap::new();
+    p.pc_run_begin("calibration", &only);
     let r = (|| -> PResult<()> {
         for i in 0..n {
             let name = p.pc()?.steppers[i].name.clone();
             if !only.is_empty() && only != name {
                 continue;
             }
+            p.pc_mut()?.calibrating = Some(name.clone());
             p.pc_reference(i)?;
             let speeds = p.pc_speeds(i, &DEFAULT_SPEEDS_HZ, (!speeds_arg.is_empty()).then_some(speeds_arg.as_str()))?;
             p.respond_info(
@@ -890,6 +942,8 @@ fn cmd_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             let total = speeds.len() * 2;
             let mut done = 0;
             for &v in &speeds {
+                p.pc_check_stop()?;
+                p.pc_progress("calibration", &name, done, total, v, true, &speeds);
                 let half = p.pc_half_travel(i, v)?;
                 let mut pts = [None, None];
                 // ping-pong: forwards and back in turn, each run of the point both ways
@@ -1007,13 +1061,16 @@ fn cmd_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                         ),
                         true,
                     );
-                    report.push(json!({
-                        "stepper": name, "speed": pt.speed, "dir": if pt.fwd { "+" } else { "-" },
-                        "before_um": pt.before.iter().map(|(h, v)| (h.to_string(), json!(v))).collect::<serde_json::Map<_, _>>(),
-                        "after_um": pt.after.iter().map(|(h, v)| (h.to_string(), json!(v))).collect::<serde_json::Map<_, _>>(),
-                        "corr_rad": pt.corr.iter().map(|(h, c)| (h.to_string(), json!([c.abs(), c.arg()]))).collect::<serde_json::Map<_, _>>(),
-                        "notes": pt.notes,
-                    }));
+                    let dir = if pt.fwd { 1 } else { -1 };
+                    p.pc_recent(json!({"m": "cal", "stepper": name, "speed": v, "dir": dir,
+                        "before": pt.before.iter().map(|(h, x)| (h.to_string(), json!(x))).collect::<serde_json::Map<_, _>>(),
+                        "after": pt.after.iter().map(|(h, x)| (h.to_string(), json!(x))).collect::<serde_json::Map<_, _>>()}));
+                    for (h, b) in &pt.before {
+                        let c = pt.corr.get(h).copied().unwrap_or_default();
+                        report.push(json!({"stepper": name, "speed": v, "dir": dir, "h": h, "c": [c.re, c.im],
+                            "ok": c.abs() > 0.0, "disp_um": b, "resid_um": pt.after.get(h),
+                            "why": pt.notes.iter().find(|x| x.starts_with(&format!("H{h} "))) }));
+                    }
                 }
             }
             for d in 0..2 {
@@ -1021,6 +1078,19 @@ fn cmd_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                     continuous(pts);
                 }
             }
+            let mut tj = serde_json::Map::new();
+            let mut notes = serde_json::Map::new();
+            for (d, key) in [(1usize, "pos"), (0usize, "neg")] {
+                for (h, pts) in &t[d] {
+                    tj.insert(format!("{h}-{key}"), json!(pts.iter().map(|q| json!([q.0, q.1, q.2])).collect::<Vec<_>>()));
+                    notes.insert(format!("{h}-{key}"), json!(format!("table, {} speeds", pts.len())));
+                }
+            }
+            let rep_s: Vec<Value> = report.iter().filter(|r| r["stepper"] == json!(name)).cloned().collect();
+            per_stepper.insert(name.clone(), json!({
+                "members": [name], "harmonics": harmonics, "motor_harmonics": harmonics, "speeds": speeds,
+                "period_mm": p.pc_period(i), "accel_chip": p.accel.chips[chip].name, "accel": p.pc()?.calibration_accel,
+                "report": rep_s, "tables": tj, "notes": notes}));
             new_tables.insert(name, t);
         }
         Ok(())
@@ -1031,12 +1101,20 @@ fn cmd_calibrate(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     }
     p.set_velocity_limit(lim.0, lim.1, lim.2, lim.3);
     p.pc_mut()?.enabled = false;
+    p.pc_run_end("calibration", &only, &r);
+    if r.is_err() {
+        // the profile as it was, and the correction with it
+        let _ = p.pc_enable();
+    }
     r?;
     let stamp = crate::resonance::time_stamp();
     let dir = p.pc()?.results_dir.clone();
     let _ = std::fs::create_dir_all(&dir);
-    let rep = json!({"kind": "calibration", "by": "microklippy", "harmonics": harmonics, "points": report});
-    let _ = std::fs::write(format!("{dir}/calibration-{stamp}.json"), serde_json::to_string_pretty(&rep).unwrap());
+    let rep = json!({"schema": 3, "type": "calibration", "session": stamp, "harmonics": harmonics,
+                     "model": "table", "steppers": per_stepper, "meta": p.pc_meta()});
+    let fname = format!("calibration-{stamp}.json");
+    let _ = std::fs::write(format!("{dir}/{fname}"), serde_json::to_string_pretty(&rep).unwrap());
+    p.pc_mut()?.last_report_name = Some(fname);
     for (k, t) in new_tables {
         p.pc_mut()?.tables.insert(k, t);
     }
@@ -1068,7 +1146,10 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let accel = p.pc()?.calibration_accel;
     p.set_velocity_limit(lim.0, lim.1.max(accel).max(5000.0), lim.2, 0.0);
     let mut rows = Vec::new();
+    let mut strokes: Vec<Value> = Vec::new();
+    let mut by_arm: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut sums = [0.0f64; 2];
+    p.pc_run_begin("verification", &only);
     let r = (|| -> PResult<()> {
         for i in 0..n {
             let name = p.pc()?.steppers[i].name.clone();
@@ -1078,7 +1159,9 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             let Some(tables) = p.pc()?.tables.get(&name).cloned() else { continue };
             p.pc_reference(i)?;
             let speeds = p.pc_speeds(i, &VERIFY_SPEEDS_HZ, (!speeds_arg.is_empty()).then_some(speeds_arg.as_str()))?;
-            for &v in &speeds {
+            for (si, &v) in speeds.iter().enumerate() {
+                p.pc_check_stop()?;
+                p.pc_progress("verification", &name, si, speeds.len(), v, true, &speeds);
                 let half = p.pc_half_travel(i, v)?;
                 // per arm (off, on): the RSS over the harmonics, both directions, all repeats
                 let mut acc = [BTreeMap::<u8, Vec<f64>>::new(), BTreeMap::new()];
@@ -1100,7 +1183,16 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                                     (h, C::polar(m, ph))
                                 })
                                 .collect();
-                            let (a, _) = p.pc_stroke(i, v, fwd, &corr, chip, half)?;
+                            let (a, noise) = p.pc_stroke(i, v, fwd, &corr, chip, half)?;
+                            let disp_harm = a.values().map(|z| z.abs().powi(2)).sum::<f64>().sqrt();
+                            strokes.push(json!({"stepper": name, "rep": rep, "speed": v, "dir": if fwd { 1 } else { -1 },
+                                "arm": if on { "on" } else { "off" },
+                                "disp_h": a.iter().map(|(h, z)| (h.to_string(), json!(z.abs()))).collect::<serde_json::Map<_, _>>(),
+                                "noise_h": noise.iter().map(|(h, x)| (h.to_string(), json!(x))).collect::<serde_json::Map<_, _>>(),
+                                "z_h": a.iter().map(|(h, z)| (h.to_string(), json!([z.re, z.im]))).collect::<serde_json::Map<_, _>>(),
+                                "disp_harm": disp_harm, "out_of_band": harmonics.iter().filter(|h| !a.contains_key(h)).collect::<Vec<_>>()}));
+                            p.pc_recent(json!({"m": "ver", "stepper": name, "speed": v, "dir": if fwd { 1 } else { -1 },
+                                "arm": if on { "on" } else { "off" }, "disp_harm": disp_harm}));
                             for (h, z) in a {
                                 acc[on as usize].entry(h).or_default().push(z.abs());
                             }
@@ -1131,6 +1223,9 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
                     ),
                     true,
                 );
+                let change = if off > 0.0 { (on - off) / off } else { 0.0 };
+                by_arm.entry(name.clone()).or_default().push(json!({"speed": v, "pairs": 2 * repeats, "blocks": repeats,
+                    "off_um": off, "on_um": on, "change": change}));
                 rows.push(json!({"stepper": name, "speed": v, "off_um": off, "on_um": on,
                     "per_harmonic": harmonics.iter().filter_map(|h| {
                         let m = |a: &BTreeMap<u8, Vec<f64>>| a.get(h).map(|v| v.iter().sum::<f64>() / v.len() as f64);
@@ -1141,6 +1236,7 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         Ok(())
     })();
     p.set_velocity_limit(lim.0, lim.1, lim.2, lim.3);
+    p.pc_run_end("verification", &only, &r);
     // the correction as it was (on when calibrated: the verification ends with it on)
     let _ = p.pc_enable();
     r?;
@@ -1150,10 +1246,231 @@ fn cmd_verify(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let stamp = crate::resonance::time_stamp();
     let dir = p.pc()?.results_dir.clone();
     let _ = std::fs::create_dir_all(&dir);
-    let rep = json!({"kind": "verify", "by": "microklippy", "repeats": repeats, "rows": rows, "off_um": off, "on_um": on, "change_pct": change});
-    let _ = std::fs::write(format!("{dir}/verify-{stamp}.json"), serde_json::to_string_pretty(&rep).unwrap());
+    // the plugin's verification report (schema 3): a row per stroke, the per-speed figures per arm
+    let on_arm: serde_json::Map<String, Value> = by_arm
+        .iter()
+        .map(|(n, cells)| {
+            let (so, sn) = cells.iter().fold((0.0, 0.0), |a, c| {
+                (a.0 + c["off_um"].as_f64().unwrap_or(0.0).powi(2), a.1 + c["on_um"].as_f64().unwrap_or(0.0).powi(2))
+            });
+            let overall = if so > 0.0 { (sn.sqrt() - so.sqrt()) / so.sqrt() } else { 0.0 };
+            (n.clone(), json!({"disp_harm": {"cells": cells, "overall": overall}}))
+        })
+        .collect();
+    let tid: serde_json::Map<String, Value> = p.pc()?.tables.iter().map(|(n, t)| (n.clone(), json!(tables_id(t)))).collect();
+    let rep = json!({"schema": 3, "type": "verify", "session": stamp, "rows": strokes, "summary": rows,
+                     "repeats": repeats, "arms": ["off", "on"], "reference": "off", "by_arm": {"on": on_arm},
+                     "motor_harmonics": p.pc()?.steppers.iter().map(|s| (s.name.clone(), json!(harmonics))).collect::<serde_json::Map<_, _>>(),
+                     "groups": {}, "where": {}, "link": {}, "tables_id": tid, "meta": p.pc_meta(),
+                     "off_um": off, "on_um": on, "change_pct": change});
+    let fname = format!("verify-{stamp}.json");
+    let _ = std::fs::write(format!("{dir}/{fname}"), serde_json::to_string_pretty(&rep).unwrap());
+    p.pc_mut()?.last_report_name = Some(fname);
     p.pc_mut()?.last_report = Some(rep);
     Ok(())
+}
+
+/// "YYYY-MM-DD HH:MM:SS" (UTC) of a Unix time.
+fn chrono_like(t: f64) -> String {
+    let secs = t as i64;
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // civil from days (Howard Hinnant's algorithm)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rem / 3600, rem / 60 % 60, rem % 60)
+}
+
+/// The host's wall clock (s), for the reports and the progress.
+fn wall() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// A short stable identity of a motor's tables (the plugin's tables_id: the same tables give the same id).
+fn tables_id(t: &Tables) -> String {
+    let mut h: u64 = 1469598103934665603;
+    for (d, m) in t.iter().enumerate() {
+        for (hh, pts) in m {
+            for q in pts {
+                for x in [d as f64, *hh as f64, q.0, (q.1 * 1e5).round(), (q.2 * 1e4).round()] {
+                    for b in x.to_bits().to_le_bytes() {
+                        h = (h ^ b as u64).wrapping_mul(1099511628211);
+                    }
+                }
+            }
+        }
+    }
+    format!("{:010x}", h & 0xff_ffff_ffff)
+}
+
+impl Printer {
+    /// printer.phase_correction: the plugin's status object, the fields its panels read (docs/status.md).
+    pub fn pc_status(&mut self) -> Option<mkl_jinja::Value> {
+        let pc = self.pc.as_ref()?;
+        let names: Vec<String> = pc.steppers.iter().map(|s| s.name.clone()).collect();
+        let obj = |f: &dyn Fn(&str) -> Value| -> Value { Value::Object(names.iter().map(|n| (n.clone(), f(n))).collect()) };
+        let chip = self.pc_accel_chip().ok().map(|c| self.accel.chips[c].name.clone());
+        let cfgdir = std::path::Path::new(&self.kx.args.config_file).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let results_path = std::path::Path::new(&pc.results_dir).strip_prefix(&cfgdir).ok().map(|p| p.to_string_lossy().to_string());
+        let saved = std::fs::metadata(&pc.profile_path).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
+        let prev = format!("{}.prev.json", pc.profile_path.trim_end_matches(".json"));
+        let previous = std::fs::metadata(&prev).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
+        let top = self.th.max_velocity;
+        let per = if pc.steppers.is_empty() { 0.8 } else { self.pc_period(0) };
+        let v = json!({
+            "version": "0.16.0 (microklippy port)",
+            "enabled": pc.enabled,
+            "active": obj(&|n| json!(pc.enabled && pc.tables.contains_key(n) && pc.steppers.iter().any(|s| s.name == n && s.moff.is_some()))),
+            "steppers": names,
+            "harmonics": pc.harmonics,
+            "motor_harmonics": obj(&|_| json!(pc.harmonics)),
+            "groups": {}, "trim": {}, "group_notes": [],
+            "calibrating": pc.calibrating,
+            "profile": pc.profile_path,
+            "profile_ok": true, "profile_problems": {}, "profile_notes": {}, "profile_error": null, "forced": false,
+            "models": obj(&|n| if pc.tables.contains_key(n) { json!("table") } else { Value::Null }),
+            "capabilities": obj(&|_| json!({"shift_timing": true, "phase_ref": true, "lut_static": false, "quadrature_trim": false, "direct": false})),
+            "stuck": {}, "reversed": [],
+            "saved": saved,
+            "broken": null,
+            "link": {},
+            "progress": pc.progress,
+            "recent": pc.recent,
+            "live": null,
+            "last_report": pc.last_report_name,
+            "last_run": pc.last_run,
+            "tables_id": obj(&|n| pc.tables.get(n).map(|t| json!(tables_id(t))).unwrap_or(Value::Null)),
+            "tables_id_profile": {},
+            "previous": previous,
+            "checks": {"numpy": true, "accelerometer": chip.is_some(), "auto_enable": pc.auto_enable,
+                       "accel": obj(&|_| json!({"chip": chip, "source": if pc.accel_chip.is_some() { "accel_chip" } else { "resonance_tester" }, "found": chip.is_some()}))},
+            "plots": {"matplotlib": false, "why": "microklippy draws no PNG graphs (the panel draws the reports)", "drawing": [], "error": null},
+            "sources": obj(&|_| Value::Null),
+            "calibrate": obj(&|n| json!({"tables": if pc.tables.contains_key(n) { "single" } else { "none" }, "merge": "not in microklippy"})),
+            "speeds": {"calibration": null, "verify": null, "max_speed": pc.max_speed.min(top), "max_points": 31, "merge": false,
+                       "kinematics": if self.corexy { "corexy" } else { "cartesian" }, "period_mm": per,
+                       "sec_per_speed": {"calibration": 30.0, "verify_run": 2.1}},
+            "settings": self.pc_settings_json(),
+            "results_root": if results_path.is_some() { json!("config") } else { Value::Null },
+            "results_path": results_path,
+        });
+        Some(crate::api::from_serde(&v))
+    }
+
+    /// The measurement settings for the panel's Settings tab (microklippy takes them from printer.cfg only).
+    fn pc_settings_json(&self) -> Value {
+        let pc = self.pc.as_ref().unwrap();
+        let chip = self.pc_accel_chip().ok().map(|c| self.accel.chips[c].name.clone());
+        let c = self.pc_center();
+        let values = json!({"calibration_center": [c[0], c[1]], "calibration_z_height": c[2],
+                            "calibration_margin": pc.margin, "calibration_accel": pc.calibration_accel,
+                            "calibration_travel_speed": pc.travel_speed, "calibration_max_speed": pc.max_speed,
+                            "accel_chip": chip, "compression_error": pc.compression_error});
+        let sources: serde_json::Map<String, Value> =
+            values.as_object().unwrap().keys().map(|k| (k.clone(), json!("printer.cfg"))).collect();
+        json!({"values": values, "sources": sources, "config": values, "file": null,
+               "problem": "microklippy takes the settings from printer.cfg; the panel cannot change them",
+               "accel_chips": self.accel.chips.iter().map(|c| c.name.clone()).collect::<Vec<_>>()})
+    }
+
+    /// The plugin's API endpoints (Moonraker: POST /printer/phase_correction/...). None: not one of them.
+    pub fn pc_endpoint(&mut self, method: &str, _params: &mkl_jinja::Value) -> Option<PResult<mkl_jinja::Value>> {
+        self.pc.as_ref()?;
+        let r = match method {
+            // the G-code queue is busy while a measurement runs: its stop comes this way
+            "phase_correction/stop" | "phase_correction/live_stop" => {
+                let pc = self.pc.as_mut().unwrap();
+                let running = pc.progress.is_some();
+                pc.stop = running;
+                json!({"stopping": running})
+            }
+            "phase_correction/settings" => self.pc_settings_json(),
+            // the Vibration test dialog: Shake&Tune and Wobblescope are not in microklippy
+            "phase_correction/vibration_test" => json!({
+                "tools": {"shaketune": {"ok": false, "why": "Shake&Tune runs inside Klipper; microklippy does not have it"},
+                          "wobblescope": {"ok": false, "why": "not in microklippy"}},
+                "default": null}),
+            _ => return None,
+        };
+        Some(Ok(crate::api::from_serde(&r)))
+    }
+
+    pub fn pc_endpoint_names(&self) -> Vec<String> {
+        if self.pc.is_none() {
+            return Vec::new();
+        }
+        ["phase_correction/stop", "phase_correction/live_stop", "phase_correction/settings", "phase_correction/vibration_test"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    /// A measurement's progress, for the panels.
+    fn pc_progress(&mut self, mode: &str, stepper: &str, index: usize, total: usize, speed: f64, fwd: bool, speeds: &[f64]) {
+        let pc = self.pc.as_mut().unwrap();
+        let elapsed = wall() - pc.started;
+        let eta = if index > 0 { Some(elapsed / index as f64 * (total - index) as f64) } else { None };
+        pc.progress = Some(json!({"mode": mode, "stepper": stepper, "index": index, "total": total, "speed": speed,
+                                  "dir": if fwd { 1 } else { -1 }, "elapsed": elapsed, "eta": eta, "speeds": speeds}));
+    }
+
+    fn pc_recent(&mut self, entry: Value) {
+        let pc = self.pc.as_mut().unwrap();
+        pc.recent.push(entry);
+        let n = pc.recent.len();
+        if n > 96 {
+            pc.recent.drain(..n - 96);
+        }
+    }
+
+    /// The measurement's start and end for the status (calibrating, progress, last_run, stop).
+    fn pc_run_begin(&mut self, mode: &str, stepper: &str) {
+        let pc = self.pc.as_mut().unwrap();
+        pc.started = wall();
+        pc.stop = false;
+        pc.recent.clear();
+        pc.progress = Some(json!({"mode": mode, "stepper": stepper, "index": 0, "total": 0, "elapsed": 0.0}));
+    }
+
+    fn pc_run_end(&mut self, mode: &str, stepper: &str, r: &PResult<()>) {
+        let pc = self.pc.as_mut().unwrap();
+        pc.calibrating = None;
+        pc.progress = None;
+        pc.stop = false;
+        pc.last_run = Some(json!({"mode": mode, "stepper": if stepper.is_empty() { Value::Null } else { json!(stepper) },
+                                  "started": pc.started, "finished": wall(), "ok": r.is_ok(),
+                                  "error": r.as_ref().err()}));
+    }
+
+    /// The reports' meta: when, what made them, the motors.
+    fn pc_meta(&self) -> Value {
+        let pc = self.pc.as_ref().unwrap();
+        let mut st = serde_json::Map::new();
+        for (i, s) in pc.steppers.iter().enumerate() {
+            st.insert(s.name.clone(), json!({"step_dist": self.pc_step_dist(i), "dir_inverted": self.steppers[s.st].invert_dir,
+                "phases": self.pc_phases(i), "driver": "tmc2209", "period_mm": self.pc_period(i)}));
+        }
+        let t = chrono_like(wall());
+        json!({"time": t, "plugin": "0.16.0 (microklippy port)", "software": format!("microklippy {}", env!("CARGO_PKG_VERSION")),
+               "firmware": "Klipper", "kinematics": if self.corexy { "corexy" } else { "cartesian" },
+               "harmonics": pc.harmonics, "steppers": st})
+    }
+
+    fn pc_check_stop(&self) -> PResult<()> {
+        if self.pc.as_ref().is_some_and(|pc| pc.stop) {
+            return Err("phase_correction: stopped on request (nothing was changed)".into());
+        }
+        Ok(())
+    }
 }
 
 /// A table at speed `v`: polar interpolation, end values held (as the filter does).

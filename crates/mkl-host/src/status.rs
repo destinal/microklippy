@@ -65,6 +65,7 @@ impl Printer {
     pub fn status(&mut self, name: &str, eventtime: u64) -> Option<Value> {
         let r2 = |x: f64| (x * 100.).round() / 100.;
         match name {
+            "phase_correction" if self.pc.is_some() => return self.pc_status(),
             "webhooks" => {
                 let (msg, st) = self.state_message();
                 return Some(dict(vec![("state", Value::from(st.name())), ("state_message", Value::from(msg))]));
@@ -230,6 +231,9 @@ impl Printer {
     /// The names objects/list shows (objects with a status), in a stable order.
     pub fn object_names(&self) -> Vec<String> {
         let mut v: Vec<String> = vec!["webhooks".into(), "configfile".into()];
+        if self.pc.is_some() {
+            v.push("phase_correction".into());
+        }
         v.push("mcu".into());
         for m in self.mcus.iter().skip(1) {
             v.push(format!("mcu {}", m.name));
