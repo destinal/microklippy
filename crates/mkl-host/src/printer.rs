@@ -1742,10 +1742,24 @@ impl Printer {
                     let report_clock = m.seconds_to_clock(a.report_time);
                     let min_sample = pyint(a.min_sample * max_adc).clamp(0, 0xffff);
                     let max_sample = (a.max_sample * max_adc).ceil().clamp(0., 0xffff as f64) as i64;
-                    let cmd = format!(
-                        "query_analog_in oid={oid} clock={clock} sample_ticks={sample_ticks} sample_count={} rest_ticks={report_clock} min_value={min_sample} max_value={max_sample} range_check_count={}",
-                        a.sample_count, a.range_check_count
-                    );
+                    // Klipper v0.14's form batches readings (bytes_per_report; one 16-bit reading here,
+                    // as MCU_adc with batch_num 1), the older one reports each value
+                    let batched = m
+                        .dict
+                        .commands
+                        .get("query_analog_in")
+                        .is_some_and(|c| c.params.iter().any(|p| p.name == "bytes_per_report"));
+                    let cmd = if batched {
+                        format!(
+                            "query_analog_in oid={oid} clock={clock} sample_ticks={sample_ticks} sample_count={} rest_ticks={report_clock} bytes_per_report=2 min_value={min_sample} max_value={max_sample} range_check_count={}",
+                            a.sample_count, a.range_check_count
+                        )
+                    } else {
+                        format!(
+                            "query_analog_in oid={oid} clock={clock} sample_ticks={sample_ticks} sample_count={} rest_ticks={report_clock} min_value={min_sample} max_value={max_sample} range_check_count={}",
+                            a.sample_count, a.range_check_count
+                        )
+                    };
                     let m = &mut self.mcus[mcu];
                     m.config_cmds.push(format!("config_analog_in oid={oid} pin={pin}"));
                     m.init_cmds.push(cmd);
@@ -2135,7 +2149,17 @@ impl Printer {
         else {
             return;
         };
-        let v = msg.int("value") as f64 * self.adcs[ai].inv_max_adc;
+        // (Klipper v0.14: "values", 16-bit readings, the last one at next_clock less a report interval)
+        let raw = if msg.fmt.params.iter().any(|p| p.name == "values") {
+            let b = msg.bytes("values");
+            if b.len() < 2 {
+                return;
+            }
+            u16::from_le_bytes([b[b.len() - 2], b[b.len() - 1]]) as f64
+        } else {
+            msg.int("value") as f64
+        };
+        let v = raw * self.adcs[ai].inv_max_adc;
         self.adcs[ai].last_value = v;
         // the reading's time: next_clock less the report interval (MCU_adc._handle_analog_in_state),
         // then adc_temperature's sampling time
