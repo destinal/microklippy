@@ -771,6 +771,7 @@ impl Printer {
         let file_name = self.vsd.as_ref().map(|v| v.file_name.clone()).unwrap_or_default();
         let mut fan = serde_json::Map::new();
         let (mut m204, mut old_fu, mut old_lpd, mut sgo, mut old_pa) = (json!(""), json!(0), json!(0), json!(-5), json!(""));
+        let (mut last_speed_factor, mut last_speed) = (json!(0.0166666), json!(25));
         if exists(&path) {
             if let Some(r) = read_json(&path) {
                 if let Some(f) = r.get("fan_state").and_then(|f| f.as_object()) {
@@ -781,6 +782,8 @@ impl Printer {
                 old_lpd = r.get("last_print_duration").cloned().unwrap_or(json!(0));
                 sgo = r.get("SET_GCODE_OFFSET").cloned().unwrap_or(json!(-5));
                 old_pa = r.get("pressure_advance").cloned().unwrap_or(json!(""));
+                last_speed_factor = r.get("speed_factor").cloned().unwrap_or(json!(0.0166666));
+                last_speed = r.get("speed").cloned().unwrap_or(json!(25));
             }
         }
         if let Some(fs) = fan_state {
@@ -817,8 +820,22 @@ impl Printer {
         data.insert("M204".into(), m204);
         data.insert("filament_used".into(), fu);
         data.insert("last_print_duration".into(), lpd);
-        data.insert("SET_GCODE_OFFSET".into(), sgo);
         data.insert("pressure_advance".into(), pa);
+        if self.profile.nebula {
+            // the Nebula line's recordPrintFileName(): the speeds for the resume (the slow print's
+            // first layer keeps the ones from before it), and no G-code offset record
+            let slow = self.vsd.as_ref().is_some_and(|v| v.slow_print);
+            data.insert("extrude_factor".into(), json!(self.gm.extrude_factor));
+            let (sf, sp) = if slow {
+                (last_speed_factor, last_speed)
+            } else {
+                (json!(self.gm.speed_factor), json!(self.gm.speed))
+            };
+            data.insert("speed_factor".into(), sf);
+            data.insert("speed".into(), sp);
+        } else {
+            data.insert("SET_GCODE_OFFSET".into(), sgo);
+        }
         write_json(&path, &serde_json::Value::Object(data));
     }
 
@@ -1047,6 +1064,12 @@ impl Printer {
         let z_safe_pause = g("variable_z_safe_pause").and_then(|v| v.as_f64()).unwrap_or(0.);
         let m204 = g("M204").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
         let sgo = g("SET_GCODE_OFFSET").and_then(|v| v.as_f64()).unwrap_or(-5.);
+        // the Nebula line's version restores the print's speed and Z moved by a timelapse, adds
+        // 1 mm of E (the K1's: -0.7 + 5.0), wraps G28 X Y in SOFT_CHECK_ERROR and sets M221
+        let ke = self.profile.nebula;
+        let file_speed = g("speed").and_then(|v| v.as_f64()).unwrap_or(25.);
+        let file_speed_factor = g("speed_factor").and_then(|v| v.as_f64()).unwrap_or(0.016666666);
+        let z_toolhead_moved = g("z_toolhead_moved").and_then(|v| v.as_f64()).unwrap_or(0.);
         let pa = g("pressure_advance")
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_default();
@@ -1059,16 +1082,28 @@ impl Printer {
         self.gm.absolute_coord = absolute_coord;
         self.gm.base_position = [0, 0, 0, mm64_to_pos(base_e)];
         self.gm.homing_position = [0; 4];
-        self.gm.speed = 25.;
-        self.gm.speed_factor = 0.016;
+        if ke {
+            self.gm.speed = file_speed;
+            self.gm.speed_factor = file_speed_factor;
+        } else {
+            self.gm.speed = 25.;
+            self.gm.speed_factor = 0.016;
+        }
         self.gm.extrude_factor = 1.;
-        let e_diff = crate::toolhead::pos_mm(self.gm.last_position[3]) - state_last[3] - 0.7 + 5.0;
+        let e_extra = if ke { 1.0 } else { -0.7 + 5.0 };
+        let e_diff = crate::toolhead::pos_mm(self.gm.last_position[3]) - state_last[3] + e_extra;
         self.gm.base_position[3] += mm64_to_pos(e_diff);
         for line in &fan_state {
             klog!("power_loss cmd_CX_RESTORE_GCODE_STATE fan set fan:{line}#");
             self.run_script(line)?;
         }
+        if ke {
+            self.run_script("SOFT_CHECK_ERROR FLAG=1")?;
+        }
         self.run_script("G28 X Y")?;
+        if ke {
+            self.run_script("SOFT_CHECK_ERROR FLAG=0")?;
+        }
         self.run_script("BED_MESH_PROFILE LOAD=\"default\"")?;
         let safe_z = self
             .cfg
@@ -1076,7 +1111,7 @@ impl Printer {
             .unwrap_or(0.);
         let x = self.gm.last_position[0];
         let y = self.gm.last_position[1];
-        let z = state_last[2] + safe_z + z_safe_pause;
+        let z = state_last[2] + safe_z + z_safe_pause + if ke { z_toolhead_moved } else { 0. };
         let e = self.gm.last_position[3];
         klog!(
             "power_loss cmd_CX_RESTORE_GCODE_STATE toolhead.set_position z:{}",
@@ -1089,15 +1124,30 @@ impl Printer {
             self.gm.last_position[i] = mm64_to_pos(state_last[i]);
         }
         let xy = format!("G1 X{} Y{} F3000", py_float(state_last[0]), py_float(state_last[1]));
-        self.run_script(&xy)?;
+        if ke {
+            self.run_script(&format!("G1 X{} Y{} F2400", py_float(state_last[0]), py_float(state_last[1])))?;
+        } else {
+            self.run_script(&xy)?;
+        }
         let pos = self.gm.last_position;
         self.gm_move_with_transform(pos, speed)?;
         self.run_script(&xy)?;
+        if ke {
+            let f = (file_speed / file_speed_factor) as i64;
+            self.run_script(&format!("G1 X{} Y{} F{f}", py_float(state_last[0]), py_float(state_last[1])))?;
+            klog!("power_loss RESTORE F{f}");
+        }
         self.run_script("M400")?;
         if !m204.is_empty() {
             self.run_script(&m204)?;
         }
+        if ke && !pa.is_empty() {
+            self.run_script(&pa)?;
+        }
         self.gm.absolute_extrude = absolute_extrude;
+        if ke {
+            self.run_script("M221 S100")?;
+        }
         if let Some(eo) = read_json(&path_of("exclude_object_info.json")) {
             let lines = |k: &str| -> Vec<String> {
                 eo.get(k)
@@ -1114,7 +1164,7 @@ impl Printer {
             }
             let _ = self.run_script("M400");
         }
-        if sgo != -5. {
+        if !ke && sgo != -5. {
             let params = if sgo > 0. {
                 format!("-{sgo:.3}")
             } else if sgo < 0. {
@@ -1130,7 +1180,7 @@ impl Printer {
                 klog!("RESTORE SET_GCODE_OFFSET err:{e}");
             }
         }
-        if !pa.is_empty() {
+        if !ke && !pa.is_empty() {
             self.run_script("M400")?;
             self.run_script(&pa)?;
         }

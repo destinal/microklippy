@@ -1025,6 +1025,9 @@ impl Printer {
         if !self.profile.creality {
             return;
         }
+        // gcode.py hands it the line with its comment cut off: "M140 S55 ;Set bed temp" would
+        // otherwise end at the "S" of "Set" and not parse (the bed's record stayed at 0)
+        let line = line.split(';').next().unwrap_or("").trim();
         let key = if line.starts_with("M104") || line.starts_with("M109") {
             "extruder"
         } else if line.starts_with("M140") || line.starts_with("M190") {
