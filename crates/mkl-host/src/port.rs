@@ -41,10 +41,16 @@ pub fn open(spec: &str, baud: u32) -> Result<Opened, String> {
 
 #[cfg(unix)]
 fn open_serial(path: &str, baud: u32) -> Result<Opened, String> {
+    use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
+    // O_NOCTTY, as pyserial opens it for Klippy: a program started by systemd has no controlling
+    // terminal, and would otherwise take the board's tty as its own; when a USB board then goes
+    // away (a firmware restart re-enumerates it) the kernel hangs that terminal up and SIGHUP
+    // ends the program.
     let f = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
+        .custom_flags(libc::O_NOCTTY)
         .open(path)
         .map_err(|e| format!("{path}: {e}"))?;
     // raw mode at the board's speed
@@ -53,6 +59,8 @@ fn open_serial(path: &str, baud: u32) -> Result<Opened, String> {
         let mut t: libc::termios = std::mem::zeroed();
         if libc::tcgetattr(fd, &mut t) == 0 {
             libc::cfmakeraw(&mut t);
+            // pyserial's: ignore the modem lines, enable the receiver
+            t.c_cflag |= libc::CLOCAL | libc::CREAD;
             let speed = match baud {
                 115200 => libc::B115200,
                 230400 => libc::B230400,
