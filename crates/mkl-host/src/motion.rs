@@ -1152,6 +1152,14 @@ impl MotionCore {
                         };
                     }
                 }
+                // also to the planning core: a module may ask a board its clock (get_clock), as
+                // Klippy's clock replies reach whoever waits for them besides the clock sync
+                self.send_up(FromMotion::Msg {
+                    board,
+                    msg: m,
+                    sent_time,
+                    receive_time,
+                });
             }
             "trsync_state" => {
                 self.handle_trsync_state(board, &m);
