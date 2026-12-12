@@ -586,6 +586,15 @@ combine, so a mainline printer's recommended shaper can differ from Klipper
 v0.14's. It is to be rebased the same way, with v0.11's fit behind the
 Creality profiles.
 
+### 3.7 Keeping the lists current
+
+Every deliberate difference, from a vendor's stock firmware or from mainline
+Klipper, is added in the same commit as the code that makes it: here (3.4,
+3.5 or 3.6) and in the user-facing summary,
+[docs/compatibility.md](../compatibility.md). The same goes for a section or
+G-code command that becomes supported, and for a printer or chip firmware
+that gets tested. Unintended differences are bugs and are listed in neither.
+
 ## 4. Closed vendor modules: the clean-room process
 
 Most vendor modules are readable Python under the GPL: they are ported like

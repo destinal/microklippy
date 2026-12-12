@@ -5,6 +5,8 @@ A Klipper host written in Rust, without Python: it reads a Klipper
 protocol, and plans and steps the motion itself. The aim is a host small
 enough for an ESP32-P4 board; for now it runs on a desktop.
 
+Will it run your printer? See [docs/compatibility.md](docs/compatibility.md).
+
 microklippy is derived from [Klipper](https://www.klipper3d.org)
 (Copyright (C) 2016-2024 Kevin O'Connor and contributors) and, like Klipper,
 is free software under the GNU General Public License version 3 (see

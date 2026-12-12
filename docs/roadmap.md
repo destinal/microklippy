@@ -3,6 +3,9 @@
 microklippy's plan, phase by phase. What each phase has to show before the
 next starts is its gate.
 
+What runs today, printer by printer, and what doesn't yet:
+[compatibility.md](compatibility.md).
+
 ## 1. The desktop core (done)
 
 Connect to an unchanged Klipper board, read its dictionary, keep its clock,
