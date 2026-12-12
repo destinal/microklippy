@@ -485,7 +485,7 @@ impl Printer {
             last_cal_tri_z: Vec::new(),
             rng: seed,
         });
-        self.load_probe(sec)?;
+        self.load_probe(sec, crate::probe::ProbeKind::Prtouch)?;
         let cmds: [(&str, crate::gcode::Handler, &str); 14] = [
             ("TEST_PRTH", cmd_test_prth, "For Debug Cmd"),
             ("READ_PRES", cmd_read_pres, "Read The Press Vals."),
@@ -2066,15 +2066,14 @@ impl Printer {
             )
         };
         pl("WHY DEBUG", &format!("bed mesh last point=:{}", py_floats(&last)));
+        // the mesh's points probed so far (the probe session's results)
         let mut pts: Vec<Vec<f64>> = self
-            .bed_mesh
+            .probe
             .as_ref()
             .unwrap()
-            .bmc
-            .probe_helper
             .results
             .iter()
-            .map(|r| r.to_vec())
+            .map(|r| r.test().to_vec())
             .collect();
         pts.push(last.to_vec());
         let show = |v: &Vec<Vec<f64>>| format!("[{}]", v.iter().map(|p| py_floats(p)).collect::<Vec<_>>().join(", "));
@@ -2150,9 +2149,11 @@ impl Printer {
         }
         pl("BED_MESH_POST_PROC", &format!("After={}", show(&pts)));
         let last = pts.pop().unwrap();
-        let results = &mut self.bed_mesh.as_mut().unwrap().bmc.probe_helper.results;
+        let z_offset = self.probe_get_offsets()[2];
+        let results = &mut self.probe.as_mut().unwrap().results;
         for (r, p) in results.iter_mut().zip(pts.iter()) {
-            r[2] = p[2];
+            r.test_z = p[2];
+            r.bed_z = p[2] - z_offset;
         }
         Ok(last[2])
     }

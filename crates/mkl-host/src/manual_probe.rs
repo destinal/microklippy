@@ -1,12 +1,14 @@
-// Manual Z probing: Klipper's klippy/extras/manual_probe.py (Copyright (C)
-// 2019 Kevin O'Connor <kevin@koconnor.net>, GPLv3) as Creality's firmware
-// 1.3.3.46 ships it (unchanged from upstream but for its age).
+// Manual Z probing: Klipper's klippy/extras/manual_probe.py, mainline v0.14
+// (Copyright (C) 2019-2026 Kevin O'Connor <kevin@koconnor.net>, GPLv3). Creality's
+// firmware ships v0.11's file unchanged; what clients see differs from v0.14 only in
+// MANUAL_METHOD, which v0.11 does not have (off on the Creality profiles).
 //
 // The helper registers ACCEPT, NEXT, ABORT and TESTZ while it runs; what
 // happens with the result depends on who started it.
 
 use crate::gcode::GCmd;
 use crate::printer::{PResult, Printer};
+use crate::probe::{PointsAccess, ProbeResult};
 use crate::toolhead::pos_mm;
 use mkl_motion::trapq::Pos;
 
@@ -14,11 +16,13 @@ const Z_BOB_MINIMUM: f64 = 0.500;
 const BISECT_MAX: f64 = 0.200;
 
 /// Who started the helper: where its result goes.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum Finalize {
     ManualProbe,
     ZEndstop,
     ProbeCalibrate,
+    /// ProbePointsHelper's manual probing (_manual_probe_finalize)
+    Points(PointsAccess),
 }
 
 pub struct Helper {
@@ -113,6 +117,10 @@ impl Printer {
     pub fn manual_probe_start(&mut self, g: &GCmd, finalize: Finalize) -> PResult<()> {
         self.load_manual_probe()?;
         let speed = g.get_float(self, "SPEED", Some(5.))?;
+        // MANUAL_METHOD (mainline v0.14): no other method is registered here
+        if !self.profile.creality && g.get(self, "MANUAL_METHOD", Some("manual"))? != "manual" {
+            return Err("Not supported manual method".into());
+        }
         self.verify_no_manual_probe()?;
         self.register_command("ACCEPT", cmd_accept, false, Some("Accept the current Z position"))?;
         self.register_command("NEXT", cmd_accept, false, None)?;
@@ -207,21 +215,26 @@ impl Printer {
         let kin_pos = if success { Some(self.mp_kinematics_pos()) } else { None };
         let fin = self.mp_helper().finalize;
         self.manual_probe.as_mut().unwrap().helper = None;
-        let Some(k) = kin_pos else { return Ok(()) };
+        // create_probe_result(kin_pos)
+        let mpresult = kin_pos.map(|k| ProbeResult::new(k, [0.; 3]));
         match fin {
             Finalize::ManualProbe => {
-                self.respond_info(&format!("Z position is {:.3}", k[2]), true);
+                if let Some(mp) = mpresult {
+                    self.respond_info(&format!("Z position is {:.3}", mp.bed_z), true);
+                }
             }
             Finalize::ZEndstop => {
+                let Some(mp) = mpresult else { return Ok(()) };
                 let ep = self.manual_probe.as_ref().unwrap().z_position_endstop.unwrap_or(0.);
-                let z = ep - k[2];
+                let z = ep - mp.bed_z;
                 self.respond_info(
                     &format!("stepper_z: position_endstop: {z:.3}\nThe SAVE_CONFIG command will update the printer config file\nwith the above and restart the printer."),
                     true,
                 );
                 self.configfile_set("stepper_z", "position_endstop", &format!("{z:.3}"));
             }
-            Finalize::ProbeCalibrate => self.probe_calibrate_finalize(k),
+            Finalize::ProbeCalibrate => self.probe_calibrate_finalize(mpresult),
+            Finalize::Points(h) => return self.pph_manual_probe_finalize(h, mpresult),
         }
         Ok(())
     }

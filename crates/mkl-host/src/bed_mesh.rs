@@ -2087,7 +2087,15 @@ impl Printer {
 }
 
 /// BedMeshCalibrate.probe_finalize(), 1.3.3.46: ProbePointsHelper's finalize callback.
-fn bmc_probe_finalize(p: &mut Printer, offsets: [f64; 3], positions: Vec<[f64; 3]>) -> PResult<bool> {
+/// ProbePointsHelper's finalize callback, as Klipper v0.11 receives it: the helper's offsets and
+/// the probed positions.
+fn bmc_probe_finalize(p: &mut Printer, results: Vec<crate::probe::ProbeResult>) -> PResult<bool> {
+    let offsets = bmc_helper(p).probe_offsets;
+    let positions = results.iter().map(|r| r.test()).collect();
+    bmc_probe_finalize_v011(p, offsets, positions)
+}
+
+fn bmc_probe_finalize_v011(p: &mut Printer, offsets: [f64; 3], positions: Vec<[f64; 3]>) -> PResult<bool> {
     let [x_offset, y_offset, mut z_offset] = offsets;
     let raw_positions = positions;
     let mut positions: Vec<[f64; 3]> = raw_positions

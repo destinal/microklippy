@@ -1069,6 +1069,8 @@ impl Printer {
         for (axis, n) in ["x", "y", "z"].iter().enumerate() {
             self.lookup_rail(&format!("stepper_{n}"), axis)?;
         }
+        // the probe's LookupZSteppers (klippy:mcu_identify)
+        self.probe_add_z_steppers();
         if self.corexy {
             // corexy.py: each endstop stops both belts' steppers
             let xs = self.rails[0].steppers.clone();
@@ -1157,6 +1159,7 @@ impl Printer {
             ("prtouch_v2", false) if self.profile.nebula => self.load_prtouch_ke(name)?,
             ("z_compensate", false) if self.profile.nebula && self.prtouch.is_some() => self.load_z_compensate(name)?,
             ("bltouch", false) => self.load_bltouch(name)?,
+            ("probe", false) => self.load_probe_section(name)?,
             // [prtouch default]: the saved version prtouch's check_bed_mesh compares (get_prefix_sections)
             ("prtouch", true) if self.prtouch_handover() => {
                 let _ = self.cfg.get(name, "version");
@@ -1553,11 +1556,9 @@ impl Printer {
             if p.invert || p.pullup != 0 {
                 return Err("Can not pullup/invert probe virtual endstop".into());
             }
-            let Some(b) = &self.bltouch else {
+            let Some((ei, pe)) = self.probe_endstop() else {
                 return Err("Unknown pin chip name 'probe'".into());
             };
-            let (ei, pe) = (b.endstop, b.position_endstop);
-            self.bltouch_add_z_steppers(&[si]);
             return self.finish_rail(sec, si, ei, Some(pe));
         }
         let mut tmc_drv = None;

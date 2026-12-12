@@ -56,7 +56,6 @@ pub struct BlTouch {
     pub pwm: usize,
     /// the sensor pin's endstop (index into Printer::endstops)
     pub endstop: usize,
-    pub position_endstop: f64,
     stow_on_each_sample: bool,
     probe_touch_mode: bool,
     output_mode: Option<&'static str>,
@@ -118,7 +117,6 @@ impl Printer {
         self.bltouch = Some(BlTouch {
             pwm,
             endstop,
-            position_endstop,
             stow_on_each_sample,
             probe_touch_mode,
             output_mode,
@@ -142,26 +140,11 @@ impl Printer {
             false,
             Some("Store an output mode in the BLTouch EEPROM"),
         )?;
-        self.load_probe(sec)
+        self.load_probe(sec, crate::probe::ProbeKind::BLTouch)
     }
 
     fn blt(&mut self) -> &mut BlTouch {
         self.bltouch.as_mut().expect("bltouch")
-    }
-
-    /// handle_mcu_identify(): the Z steppers stop on the sensor's trigger.
-    pub fn bltouch_add_z_steppers(&mut self, steppers: &[usize]) {
-        let Some(b) = &self.bltouch else { return };
-        let e = b.endstop;
-        for &s in steppers {
-            let mcu = self.steppers[s].mcu;
-            let Some(&ti) = self.endstops[e].trsyncs.iter().find(|&&t| self.trsyncs[t].mcu == mcu) else {
-                continue;
-            };
-            if !self.trsyncs[ti].steppers.contains(&s) {
-                self.trsyncs[ti].steppers.push(s);
-            }
-        }
     }
 
     /// klippy:connect: the pin raised and checked (an error is only logged).
@@ -368,13 +351,6 @@ impl Printer {
             return Err(r#"{"code":"key194", "msg": "BLTouch failed to deploy.", "values": []}"#.into());
         }
         Ok(())
-    }
-
-    /// query_endstop(print_time): the sensor's state.
-    pub fn bltouch_query(&mut self) -> PResult<bool> {
-        let e = self.blt().endstop;
-        let pt = self.get_last_move_time();
-        self.endstop_query(e, pt)
     }
 
     fn bltouch_store_output_mode(&mut self, mode: &str) {

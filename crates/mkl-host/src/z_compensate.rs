@@ -394,7 +394,7 @@ impl Printer {
         // Owner's fix (Z2): all four points. Stock built four and probed only the first two.
         for (i, xy) in pr_pos.iter().enumerate() {
             self.zc_move(&[xy[0] - z.bl_offset[0], xy[1] - z.bl_offset[1], 8.], 100.)?;
-            bl_z[i] = self.probe_run(g)?[2];
+            bl_z[i] = self.run_single_probe(g)?.test_z;
             self.pr_move(&[xy[0], xy[1], z.vs_start_z_pos], 100.)?;
             self.pr_get_mm_per_step(true);
             pr_z[i] = self.pk_run_step_prtouch(z.g29_down_min_z, 0., false, z.pr_probe_cnt, z.pr_probe_cnt, true, None)?;

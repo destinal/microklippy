@@ -708,7 +708,7 @@ impl Printer {
 
     /// homing.probing_move(mcu_probe, pos, speed): a homing move on the probe's endstop that
     /// returns the position at the trigger.
-    pub fn probing_move(&mut self, e: usize, pos: [Pos; 4], speed: f64) -> PResult<[f64; 3]> {
+    pub fn probing_move(&mut self, e: usize, pos: [Pos; 4], speed: f64, check_movement: bool) -> PResult<[f64; 3]> {
         let endstops = vec![(e, "probe".to_string())];
         let epos = match self.homing_move(&endstops, pos, speed, true) {
             Ok(p) => p,
@@ -720,7 +720,7 @@ impl Printer {
                 return Err(err);
             }
         };
-        if self.homing_positions.iter().any(|(_, start, trig)| start == trig) {
+        if check_movement && self.homing_positions.iter().any(|(_, start, trig)| start == trig) {
             let msg = "Probe triggered prior to movement";
             return Err(self.cx_raw(format!(r#"{{"code": "key6", "msg": "{msg}"}}"#), msg.into()));
         }
@@ -761,7 +761,7 @@ impl Printer {
         }
     }
 
-    fn fill_coord(&self, coord: [Option<Pos>; 4]) -> [Pos; 4] {
+    pub(crate) fn fill_coord(&self, coord: [Option<Pos>; 4]) -> [Pos; 4] {
         let mut c = self.th.commanded_pos;
         for i in 0..4 {
             if let Some(v) = coord[i] {
@@ -774,7 +774,13 @@ impl Printer {
     fn home_rails(&mut self, rail: usize, forcepos: [Option<Pos>; 4], movepos: [Option<Pos>; 4]) -> PResult<()> {
         // homing:home_rails_begin / _end: a rail that homes on the probe brackets it in
         // multi_probe_begin() / multi_probe_end()
-        let on_probe = self.rails[rail].endstops.iter().any(|(e, _)| self.is_bltouch_endstop(*e));
+        let pe = self.probe_endstop().map(|(e, _)| e);
+        let on_probe = self.rails[rail].endstops.iter().any(|(e, _)| Some(*e) == pe);
+        // mainline v0.14 homes Z on the probe by probing (Homing._do_home_z_via_probe); the
+        // Creality profiles home on it as on an endstop (Klipper v0.11)
+        if on_probe && !self.profile.creality {
+            return self.home_z_via_probe(rail, forcepos, movepos);
+        }
         if on_probe {
             self.probe_multi_probe_begin()?;
         }
