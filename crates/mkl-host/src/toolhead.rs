@@ -714,13 +714,15 @@ impl Printer {
             Ok(p) => p,
             Err(err) => {
                 if self.shutdown.is_some() {
-                    return Err(r#"{"code": "key5", "msg": "Probing failed due to printer shutdown"}"#.into());
+                    let msg = "Probing failed due to printer shutdown";
+                    return Err(self.cx_raw(format!(r#"{{"code": "key5", "msg": "{msg}"}}"#), msg.into()));
                 }
                 return Err(err);
             }
         };
         if self.homing_positions.iter().any(|(_, start, trig)| start == trig) {
-            return Err(r#"{"code": "key6", "msg": "Probe triggered prior to movement"}"#.into());
+            let msg = "Probe triggered prior to movement";
+            return Err(self.cx_raw(format!(r#"{{"code": "key6", "msg": "{msg}"}}"#), msg.into()));
         }
         Ok([pos_mm(epos[0]), pos_mm(epos[1]), pos_mm(epos[2])])
     }

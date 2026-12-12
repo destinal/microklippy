@@ -1,9 +1,13 @@
 // BLTouch (and Creality's CR-Touch) probes: a servo-driven pin on a soft PWM output and a
 // sensor input that is homed on like an endstop.
 //
-// Ported from Klipper's klippy/extras/bltouch.py (Copyright (C) 2018-2021 Kevin O'Connor
-// <kevin@koconnor.net>, GPLv3) as Creality ship it on the Nebula Pad printers (firmware
-// 1.1.0.x of the Ender-3 V3 KE: the same code with its error keys key8, key194 and key218).
+// Ported from Klipper's klippy/extras/bltouch.py (Copyright (C) 2018-2026 Kevin O'Connor
+// <kevin@koconnor.net>, GPLv3), mainline v0.14. Creality's copy on the Nebula Pad printers
+// (firmware 1.1.0.x of the Ender-3 V3 KE, from Klipper of 2021) differs in four places, switched
+// by the profile (`profile.creality`): z_offset has a minimum of 0; a sensor check that times out
+// is an error instead of a failed try; the pin's deploy is checked at the end of every move on
+// the sensor (key194; mainline checks only probing moves, in probing_move); and its texts are
+// JSON objects (key8, key194, key218).
 
 use crate::gcode::GCmd;
 use crate::printer::{PResult, Printer};
@@ -74,7 +78,8 @@ impl Printer {
     /// [bltouch]: the wrapper, then probe.PrinterProbe(config, blt) as `probe`.
     pub fn load_bltouch(&mut self, sec: &str) -> PResult<()> {
         let position_endstop = self.cfg.get_f64(sec, "z_offset", None)?;
-        if position_endstop < 0. {
+        // Creality's BLTouchEndstopWrapper reads z_offset itself, with minval=0
+        if self.profile.creality && position_endstop < 0. {
             return Err(format!("Option 'z_offset' in section '{sec}' must have minimum of 0.0"));
         }
         let stow_on_each_sample = self.cfg.get_bool(sec, "stow_on_each_sample", Some(true))?.unwrap_or(true);
@@ -216,11 +221,16 @@ impl Printer {
         b.next_cmd_time = b.action_end_time.max(end_time + MIN_CMD_TIME);
     }
 
-    /// verify_state(): the sensor homed on with no move, until action_end_time + 0.1.
+    /// verify_state(): the sensor homed on with no move, until action_end_time + 0.1. A wait that
+    /// fails is a failed check in mainline; Creality's copy lets the error through.
     fn bltouch_verify_state(&mut self, triggered: bool) -> PResult<bool> {
         let (e, t) = (self.blt().endstop, self.blt().action_end_time);
         self.home_start(e, mkl_time::secs(t), ENDSTOP_REST_TIME, triggered)?;
-        let trigger_time = self.home_wait(e, mkl_time::secs(t + 0.100))?;
+        let trigger_time = match self.home_wait(e, mkl_time::secs(t + 0.100)) {
+            Ok(t) => t,
+            Err(err) if self.profile.creality => return Err(err),
+            Err(_) => return Ok(false),
+        };
         Ok(trigger_time.is_some_and(|t| t > 0))
     }
 
@@ -245,7 +255,8 @@ impl Printer {
                 break;
             }
             if retry >= 2 {
-                return Err(r#"{"code": "key8", "msg": "BLTouch failed to raise probe"}"#.into());
+                let msg = "BLTouch failed to raise probe";
+                return Err(self.cx_raw(format!(r#"{{"code": "key8", "msg": "{msg}"}}"#), msg.into()));
             }
             self.respond_info("Failed to verify BLTouch probe is raised; retrying.", true);
             self.bltouch_sync_mcu_print_time();
@@ -345,14 +356,15 @@ impl Printer {
     }
 
     /// wait_for_trigger() (after the trigger: the pin up again unless several probes follow) and
-    /// probe_finish(hmove): homing:homing_move_end. `no_movement`: hmove.check_no_movement().
+    /// probe_finish(hmove): homing:homing_move_end. `no_movement`: hmove.check_no_movement(),
+    /// an error here on Creality's line only (mainline: probing_move's own check).
     pub fn bltouch_probe_finish(&mut self, no_movement: bool) -> PResult<()> {
         if self.blt().multi == Multi::Off {
             self.bltouch_raise_probe()?;
             self.bltouch_verify_raise_probe()?;
         }
         self.bltouch_sync_print_time();
-        if no_movement {
+        if no_movement && self.profile.creality {
             return Err(r#"{"code":"key194", "msg": "BLTouch failed to deploy.", "values": []}"#.into());
         }
         Ok(())
@@ -386,10 +398,11 @@ fn cmd_bltouch_debug(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     let cmd = g.get(p, "COMMAND", Some("")).unwrap_or_default();
     if command(&cmd).is_none() {
         let names = COMMAND_NAMES.join(", ");
-        p.respond_info(
-            &format!(r#"{{"code":"key218", "msg": "BLTouch commands: {names}.", "values": ["{names}"]}}"#),
-            true,
+        let msg = p.cx_raw(
+            format!(r#"{{"code":"key218", "msg": "BLTouch commands: {names}.", "values": ["{names}"]}}"#),
+            format!("BLTouch commands: {names}"),
         );
+        p.respond_info(&msg, true);
         return Ok(());
     }
     p.respond_info(&format!("Sending BLTOUCH_DEBUG COMMAND={cmd}"), true);
