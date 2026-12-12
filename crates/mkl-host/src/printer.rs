@@ -788,6 +788,13 @@ impl Printer {
         let board = self.mcus[mcu].board;
         let mut retries = 5;
         let mut delay = ms(10);
+        // SerialRetryCommand: a reply counts when the block it acknowledges was sent after the
+        // first try (its #sent_time >= min_query_time), so the answer to an earlier try still
+        // does. Not its receive time: that is dated back by the reply's own time on the wire,
+        // and a board that answers faster than that (a simulated one) seems to answer early.
+        let first_sent = now();
+        // what each try saw, logged if no reply is found in the end
+        let mut trace: Vec<String> = Vec::new();
         loop {
             let notify = self.next_notify;
             self.next_notify += 1;
@@ -801,8 +808,17 @@ impl Printer {
                 notify,
             });
             let resp_s = resp.to_string();
-            let matches = |b: BoardId, msg: &Msg, rt: u64| {
-                b == board && msg.name() == resp_s && rt >= sent_at && oid.is_none_or(|o| msg.int("oid") == o)
+            let matches = |b: BoardId, msg: &Msg, st: u64| {
+                b == board && msg.name() == resp_s && st >= first_sent && oid.is_none_or(|o| msg.int("oid") == o)
+            };
+            let unmatched = |msg: &Msg, rt: u64, st: u64| {
+                format!(
+                    "unmatched {} oid={} rt={:+.3}ms st={:+.3}ms",
+                    msg.name(),
+                    msg.int("oid"),
+                    (rt as f64 - sent_at as f64) / 1e6,
+                    (st as f64 - sent_at as f64) / 1e6
+                )
             };
             let mut found: Option<(Msg, u64)> = None;
             // until the command is acknowledged; the answer usually comes in the same block. A
@@ -814,17 +830,27 @@ impl Printer {
                 let est = self.est_print_time(now());
                 wait += due.saturating_sub(est).min(3600 * HOST_HZ);
             }
+            trace.push(format!("try sent_at={:.6}", sent_at as f64 / 1e9));
             let acked = self.wait_for(wait, |_, m| match m {
-                FromMotion::Ack { notify: n, .. } if *n == notify => Some(()),
+                FromMotion::Ack { notify: n, receive_time, .. } if *n == notify => {
+                    trace.push(format!("ack +{:.3}ms", (*receive_time as f64 - sent_at as f64) / 1e6));
+                    Some(())
+                }
                 FromMotion::Msg {
                     board: b,
                     msg,
+                    sent_time,
                     receive_time,
-                    ..
-                } if matches(*b, msg, *receive_time) => {
+                } if matches(*b, msg, *sent_time) => {
                     if found.is_none() {
                         found = Some((msg.clone(), *receive_time));
                     }
+                    None
+                }
+                FromMotion::Msg { board: b, msg, sent_time, receive_time }
+                    if *b == board && msg.name() == resp && *receive_time + ms(100) >= first_sent =>
+                {
+                    trace.push(unmatched(msg, *receive_time, *sent_time));
                     None
                 }
                 _ => None,
@@ -838,9 +864,15 @@ impl Printer {
                     FromMotion::Msg {
                         board: b,
                         msg,
+                        sent_time,
                         receive_time,
-                        ..
-                    } if matches(*b, msg, *receive_time) => Some((msg.clone(), *receive_time)),
+                    } if matches(*b, msg, *sent_time) => Some((msg.clone(), *receive_time)),
+                    FromMotion::Msg { board: b, msg, sent_time, receive_time }
+                        if *b == board && msg.name() == resp && *receive_time + ms(100) >= first_sent =>
+                    {
+                        trace.push(unmatched(msg, *receive_time, *sent_time));
+                        None
+                    }
                     _ => None,
                 });
             }
@@ -850,9 +882,15 @@ impl Printer {
                     FromMotion::Msg {
                         board: b,
                         msg,
+                        sent_time,
                         receive_time,
-                        ..
-                    } if matches(*b, msg, *receive_time) => Some((msg.clone(), *receive_time)),
+                    } if matches(*b, msg, *sent_time) => Some((msg.clone(), *receive_time)),
+                    FromMotion::Msg { board: b, msg, sent_time, receive_time }
+                        if *b == board && msg.name() == resp && *receive_time + ms(100) >= first_sent =>
+                    {
+                        trace.push(unmatched(msg, *receive_time, *sent_time));
+                        None
+                    }
                     _ => None,
                 });
             }
@@ -861,6 +899,7 @@ impl Printer {
                 return Ok(m);
             }
             if retries == 0 {
+                crate::klog!("query '{resp}' failed: {}; inbox {} messages", trace.join(", "), self.inbox.len());
                 return Err(format!("Unable to obtain '{resp}' response"));
             }
             retries -= 1;
