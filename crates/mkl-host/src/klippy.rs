@@ -58,6 +58,8 @@ pub struct StartArgs {
     pub start_reason: String,
     pub software_version: String,
     pub cpu_info: String,
+    /// what `info` reports as python_path (--python-path; else this program)
+    pub python_path: String,
 }
 
 pub type TimerCb = fn(&mut Printer, usize, u64) -> u64;
@@ -405,14 +407,7 @@ impl Printer {
                     ("state_message", Value::from(msg)),
                     ("hostname", Value::from(host)),
                     ("klipper_path", Value::from(self.profile.klipper_path.as_str())),
-                    (
-                        "python_path",
-                        Value::from(
-                            std::env::current_exe()
-                                .map(|p| p.display().to_string())
-                                .unwrap_or_default(),
-                        ),
-                    ),
+                    ("python_path", Value::from(a.python_path.as_str())),
                     ("log_file", opt(&a.log_file)),
                     ("config_file", Value::from(a.config_file.as_str())),
                     ("software_version", Value::from(a.software_version.as_str())),

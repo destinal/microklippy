@@ -61,6 +61,8 @@ const USAGE: &str = "usage: microklippy PRINTER.CFG [options]
   -a PATH, --api-server PATH  the API socket (klippy.py's -a)
   --profile ID         the vendor profile (otherwise chosen from the firmware)
   --allow-unported     skip sections whose module is not ported yet (the pilot's development mode)
+  --python-path PATH   what `info` reports as python_path: the Python that Klipper's service ran
+                       (Moonraker's update manager takes Klipper's virtualenv from it)
   --serial NAME=PORT   the board NAME's line instead of printer.cfg's serial:
                        unix:PATH (a Unix socket), tcp:HOST:PORT, or a device
   --log FILE           every message on the lines, decoded, to FILE
@@ -85,6 +87,7 @@ struct Args {
     use_stdin: bool,
     /// klippy.py's path, when a start script passes it
     klippy_py: Option<String>,
+    python_path: Option<String>,
 }
 
 fn parse_args() -> Args {
@@ -108,6 +111,7 @@ fn parse_args() -> Args {
         file: None,
         use_stdin: false,
         klippy_py: None,
+        python_path: None,
     };
     let mut i = 0;
     let need = |i: usize| -> String {
@@ -134,6 +138,10 @@ fn parse_args() -> Args {
                 a.profile = Some(need(i));
             }
             "--allow-unported" => a.allow_unported = true,
+            "--python-path" => {
+                i += 1;
+                a.python_path = Some(need(i));
+            }
             "--serial" => {
                 i += 1;
                 let v = need(i);
@@ -268,6 +276,9 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         start_reason: start_reason.to_string(),
         software_version: format!("microklippy-{} ({})", env!("CARGO_PKG_VERSION"), p.profile.id),
         cpu_info: cpu_info(),
+        python_path: args.python_path.clone().unwrap_or_else(|| {
+            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+        }),
     };
     p.echo_output = args.apiserver.is_none();
     p.allow_unported = args.allow_unported;
