@@ -102,20 +102,39 @@ impl Printer {
                 let g = |v: &Vec<f64>, i: usize| v.get(i).copied().unwrap_or(0.);
                 let s = *self.shared.lock().unwrap();
                 let est = self.est_print_time(eventtime);
-                return Some(dict(vec![
-                    ("homed_axes", Value::from(homed)),
-                    ("axis_minimum", coord([g(&mn, 0), g(&mn, 1), g(&mn, 2), 0.])),
-                    ("axis_maximum", coord([g(&mx, 0), g(&mx, 1), g(&mx, 2), 0.])),
-                    ("print_time", Value::Float(s.print_time as f64 / 1e9)),
-                    ("stalls", Value::Int(self.th.print_stall as i64)),
-                    ("estimated_print_time", Value::Float(est as f64 / 1e9)),
-                    ("extruder", Value::from(if self.ext.is_some() { "extruder" } else { "" })),
-                    ("position", coord_pos(self.th.commanded_pos)),
-                    ("max_velocity", Value::Float(self.th.max_velocity)),
-                    ("max_accel", Value::Float(self.th.max_accel)),
-                    ("max_accel_to_decel", Value::Float(self.th.max_accel_to_decel)),
-                    ("square_corner_velocity", Value::Float(self.th.square_corner_velocity)),
-                ]));
+                return Some(dict(
+                    vec![
+                        ("homed_axes", Value::from(homed)),
+                        ("axis_minimum", coord([g(&mn, 0), g(&mn, 1), g(&mn, 2), 0.])),
+                        ("axis_maximum", coord([g(&mx, 0), g(&mx, 1), g(&mx, 2), 0.])),
+                        ("print_time", Value::Float(s.print_time as f64 / 1e9)),
+                        ("stalls", Value::Int(self.th.print_stall as i64)),
+                        ("estimated_print_time", Value::Float(est as f64 / 1e9)),
+                        ("extruder", Value::from(if self.ext.is_some() { "extruder" } else { "" })),
+                        ("position", coord_pos(self.th.commanded_pos)),
+                        ("max_velocity", Value::Float(self.th.max_velocity)),
+                        ("max_accel", Value::Float(self.th.max_accel)),
+                        if self.profile.creality {
+                            ("max_accel_to_decel", Value::Float(self.th.max_accel_to_decel))
+                        } else {
+                            ("minimum_cruise_ratio", Value::Float(self.th.min_cruise_ratio))
+                        },
+                        ("square_corner_velocity", Value::Float(self.th.square_corner_velocity)),
+                    ]
+                    .into_iter()
+                    .chain(
+                        // v0.14: the extra axes by name, the extruder's index in the position
+                        (!self.profile.creality).then(|| {
+                            let ea = if self.ext.is_some() {
+                                vec![("extruder", Value::Int(3))]
+                            } else {
+                                vec![]
+                            };
+                            ("extra_axes", dict(ea))
+                        }),
+                    )
+                    .collect(),
+                ));
             }
             "gcode_move" => {
                 let gm = &self.gm;

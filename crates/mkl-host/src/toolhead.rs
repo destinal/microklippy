@@ -269,6 +269,10 @@ impl Printer {
         self.th.max_accel = accel;
         self.th.square_corner_velocity = scv;
         self.th.min_cruise_ratio = min_cruise_ratio;
+        if !self.profile.creality {
+            // v0.14's mcr_pseudo_accel, kept under v0.11's name
+            self.th.max_accel_to_decel = accel * (1. - min_cruise_ratio);
+        }
         self.th.lim = mkl_motion::lookahead::Limits::new(velocity as f32, accel as f32, scv as f32, min_cruise_ratio as f32);
     }
 

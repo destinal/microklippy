@@ -1,14 +1,23 @@
 // Moves and the look-ahead that picks their junction speeds.
 //
 // A port of Move and LookAheadQueue from Klipper's klippy/toolhead.py
-// (Copyright (C) 2016-2024 Kevin O'Connor <kevin@koconnor.net>), GPLv3, in
-// float32 relative to each move.
+// (Copyright (C) 2016-2025 Kevin O'Connor <kevin@koconnor.net>), GPLv3, in
+// float32 relative to each move: Klipper v0.14's (`LookAhead::v014`, the
+// mainline profile) and Klipper v0.11's, which the Creality profiles keep.
+// The two plan the same squared-speed limits (v0.11's max_smoothed_v2 and
+// smooth_delta_v2 are v0.14's max_mcr_start_v2 and mcr_delta_v2); v0.14
+// changed the junction near a straight line or a reversal, added a limit on
+// the next junction, flushes after 0.150 s of moves instead of 0.250 s and
+// assigns the cruise speeds in a forward pass.
 
 use crate::trapq::{Pos, PM_PER_MM};
 use alloc::vec::Vec;
 use libm::sqrtf;
 
+/// Klipper v0.11's LOOKAHEAD_FLUSH_TIME.
 pub const LOOKAHEAD_FLUSH_TIME: f32 = 0.250;
+/// Klipper v0.14's.
+pub const LOOKAHEAD_FLUSH_TIME_V014: f32 = 0.150;
 
 /// The toolhead's limits a move is planned with.
 #[derive(Debug, Clone, Copy)]
@@ -46,8 +55,12 @@ pub struct Move {
     pub max_start_v2: f32,
     pub max_cruise_v2: f32,
     pub delta_v2: f32,
+    /// v0.14's max_mcr_start_v2 (v0.11: max_smoothed_v2)
     pub max_smoothed_v2: f32,
+    /// v0.14's mcr_delta_v2 (v0.11: smooth_delta_v2)
     pub smooth_delta_v2: f32,
+    /// v0.14: limit_next_junction_speed()'s limit
+    pub next_junction_v2: f32,
     // set by set_junction()
     pub start_v: f32,
     pub cruise_v: f32,
@@ -108,6 +121,7 @@ impl Move {
             delta_v2: 2.0 * move_d * accel,
             max_smoothed_v2: 0.0,
             smooth_delta_v2: 2.0 * move_d * lim.max_accel_to_decel,
+            next_junction_v2: 999999999.9,
             start_v: 0.0,
             cruise_v: 0.0,
             end_v: 0.0,
@@ -129,8 +143,54 @@ impl Move {
         self.smooth_delta_v2 = self.smooth_delta_v2.min(self.delta_v2);
     }
 
-    /// The fastest junction with the previous move (calc_junction()); the
-    /// extruder's limit is `extruder_v2` (no extruder: f32::MAX).
+    /// limit_next_junction_speed() (v0.14)
+    pub fn limit_next_junction_speed(&mut self, speed: f32) {
+        self.next_junction_v2 = self.next_junction_v2.min(speed * speed);
+    }
+
+    /// v0.14's calc_junction(); the extruder's limit is `extruder_v2` (no extruder: f32::MAX).
+    pub fn calc_junction_v014(&mut self, prev: &Move, extruder_v2: f32) {
+        if !self.is_kinematic_move || !prev.is_kinematic_move {
+            return;
+        }
+        let mut max_start_v2 = self
+            .max_cruise_v2
+            .min(prev.max_cruise_v2)
+            .min(prev.next_junction_v2)
+            .min(prev.max_start_v2 + prev.delta_v2)
+            .min(extruder_v2);
+        // Find max velocity using "approximated centripetal velocity". The angle in double
+        // precision from the moves' lengths, as Klipper has it: in single precision a reversal
+        // (cos = 1) can come out a few 1e-8 short of it, and a junction speed of some
+        // 0.04 mm/s where Klipper stops.
+        let (a, p) = (&self.axes_d, &prev.axes_d);
+        let dot = a[0] as f64 * p[0] as f64 + a[1] as f64 * p[1] as f64 + a[2] as f64 * p[2] as f64;
+        let len = |d: &[f32; 4]| libm::sqrt(d[0] as f64 * d[0] as f64 + d[1] as f64 * d[1] as f64 + d[2] as f64 * d[2] as f64);
+        let cos_theta = -dot / (len(a) * len(p));
+        let sin_theta_d2 = libm::sqrt((0.5 * (1.0 - cos_theta)).max(0.0));
+        let cos_theta_d2 = libm::sqrt((0.5 * (1.0 + cos_theta)).max(0.0));
+        let one_minus_sin_theta_d2 = 1.0 - sin_theta_d2;
+        if one_minus_sin_theta_d2 > 0.0 && cos_theta_d2 > 0.0 {
+            let r_jd = sin_theta_d2 / one_minus_sin_theta_d2;
+            let move_jd_v2 = (r_jd * self.junction_deviation as f64 * self.accel as f64) as f32;
+            let pmove_jd_v2 = (r_jd * prev.junction_deviation as f64 * prev.accel as f64) as f32;
+            // Approximated circle must contact moves no further than mid-move
+            let quarter_tan_theta_d2 = 0.25 * sin_theta_d2 / cos_theta_d2;
+            let move_centripetal_v2 = (self.delta_v2 as f64 * quarter_tan_theta_d2) as f32;
+            let pmove_centripetal_v2 = (prev.delta_v2 as f64 * quarter_tan_theta_d2) as f32;
+            max_start_v2 = max_start_v2
+                .min(move_jd_v2)
+                .min(pmove_jd_v2)
+                .min(move_centripetal_v2)
+                .min(pmove_centripetal_v2);
+        }
+        // Apply limits
+        self.max_start_v2 = max_start_v2;
+        self.max_smoothed_v2 = max_start_v2.min(prev.max_smoothed_v2 + prev.smooth_delta_v2);
+    }
+
+    /// Klipper v0.11's calc_junction(); the extruder's limit is `extruder_v2` (no extruder:
+    /// f32::MAX).
     pub fn calc_junction(&mut self, prev: &Move, extruder_v2: f32) {
         if !self.is_kinematic_move || !prev.is_kinematic_move {
             return;
@@ -180,6 +240,8 @@ impl Move {
 pub struct LookAhead {
     pub queue: Vec<Move>,
     pub junction_flush: f32,
+    /// Klipper v0.14's look-ahead (else v0.11's)
+    pub v014: bool,
 }
 
 impl LookAhead {
@@ -187,12 +249,34 @@ impl LookAhead {
         LookAhead {
             queue: Vec::new(),
             junction_flush: LOOKAHEAD_FLUSH_TIME,
+            v014: false,
+        }
+    }
+
+    /// Klipper v0.14's look-ahead (`true`) or v0.11's.
+    pub fn set_v014(&mut self, v014: bool) {
+        self.v014 = v014;
+        self.junction_flush = self.flush_time();
+    }
+
+    fn flush_time(&self) -> f32 {
+        if self.v014 {
+            LOOKAHEAD_FLUSH_TIME_V014
+        } else {
+            LOOKAHEAD_FLUSH_TIME
         }
     }
 
     pub fn reset(&mut self) {
         self.queue.clear();
-        self.junction_flush = LOOKAHEAD_FLUSH_TIME;
+        self.junction_flush = self.flush_time();
+    }
+
+    /// toolhead.limit_next_junction_speed() (v0.14): on the last queued move.
+    pub fn limit_next_junction_speed(&mut self, speed: f32) {
+        if let Some(m) = self.queue.last_mut() {
+            m.limit_next_junction_speed(speed);
+        }
     }
 
     pub fn set_flush_time(&mut self, t: f32) {
@@ -202,6 +286,9 @@ impl LookAhead {
     /// Plans the queued moves' speeds and returns those that are final
     /// (LookAheadQueue.flush()); with `lazy`, only as far as they cannot change.
     pub fn flush(&mut self, lazy: bool) -> Vec<Move> {
+        if self.v014 {
+            return self.flush_v014(lazy);
+        }
         self.junction_flush = LOOKAHEAD_FLUSH_TIME;
         let mut update_flush_count = lazy;
         let mut flush_count = self.queue.len();
@@ -256,10 +343,68 @@ impl LookAhead {
         self.queue.drain(..flush_count).collect()
     }
 
+    /// Klipper v0.14's LookAheadQueue.flush(): a backward pass for the start speeds and the
+    /// peak cruise speeds, then a forward pass that assigns each move's cruise speed.
+    fn flush_v014(&mut self, lazy: bool) -> Vec<Move> {
+        self.junction_flush = LOOKAHEAD_FLUSH_TIME_V014;
+        let mut update_flush_count = lazy;
+        let mut flush_count = self.queue.len();
+        // (start_v2, cruise_v2 or None, next_start_v2)
+        let mut junction_info: Vec<(f32, Option<f32>, f32)> = alloc::vec![(0.0, None, 0.0); flush_count];
+        let (mut next_start_v2, mut next_mcr_start_v2, mut peak_cruise_v2) = (0f32, 0f32, 0f32);
+        let mut pending_cv2_assign = 0usize;
+        for i in (0..flush_count).rev() {
+            let m = &self.queue[i];
+            let reachable_start_v2 = next_start_v2 + m.delta_v2;
+            let start_v2 = m.max_start_v2.min(reachable_start_v2);
+            let mut cruise_v2 = None;
+            pending_cv2_assign += 1;
+            let reach_mcr_start_v2 = next_mcr_start_v2 + m.smooth_delta_v2;
+            let mcr_start_v2 = m.max_smoothed_v2.min(reach_mcr_start_v2);
+            if mcr_start_v2 < reach_mcr_start_v2 {
+                // It's possible for this move to accelerate
+                if mcr_start_v2 + m.smooth_delta_v2 > next_mcr_start_v2 || pending_cv2_assign > 1 {
+                    // This move can both accel and decel, or this is a full accel move
+                    // followed by a full decel move
+                    if update_flush_count && peak_cruise_v2 != 0.0 {
+                        flush_count = i + pending_cv2_assign;
+                        update_flush_count = false;
+                    }
+                    peak_cruise_v2 = (mcr_start_v2 + reach_mcr_start_v2) * 0.5;
+                }
+                cruise_v2 = Some(
+                    ((start_v2 + reachable_start_v2) * 0.5)
+                        .min(m.max_cruise_v2)
+                        .min(peak_cruise_v2),
+                );
+                pending_cv2_assign = 0;
+            }
+            junction_info[i] = (start_v2, cruise_v2, next_start_v2);
+            next_start_v2 = start_v2;
+            next_mcr_start_v2 = mcr_start_v2;
+        }
+        if update_flush_count || flush_count == 0 {
+            return Vec::new();
+        }
+        // Traverse queue in forward direction to propagate cruise_v2
+        let mut prev_cruise_v2 = 0f32;
+        for (i, &(start_v2, cruise_v2, next_start_v2)) in junction_info.iter().enumerate().take(flush_count) {
+            // A move that can't accelerate takes the previous one's cruise speed
+            let cruise_v2 = cruise_v2.unwrap_or(prev_cruise_v2.min(start_v2));
+            self.queue[i].set_junction(start_v2.min(cruise_v2), cruise_v2, next_start_v2.min(cruise_v2));
+            prev_cruise_v2 = cruise_v2;
+        }
+        self.queue.drain(..flush_count).collect()
+    }
+
     /// Adds a move; returns moves that became final (add_move()).
     pub fn add_move(&mut self, mut m: Move, extruder_v2: f32) -> Vec<Move> {
         if let Some(prev) = self.queue.last() {
-            m.calc_junction(prev, extruder_v2);
+            if self.v014 {
+                m.calc_junction_v014(prev, extruder_v2);
+            } else {
+                m.calc_junction(prev, extruder_v2);
+            }
             self.junction_flush -= m.min_move_t;
             self.queue.push(m);
             if self.junction_flush <= 0.0 {
@@ -288,5 +433,48 @@ mod tests {
         assert!((m.accel_t - 50.0 / 3000.0).abs() < 1e-6);
         assert!((m.cruise_v - 50.0).abs() < 1e-4);
         assert!((m.total_t() - (300.0 / 50.0 + 50.0 / 3000.0)).abs() < 1e-4);
+    }
+
+    /// Klipper v0.14's own Move and LookAheadQueue (toolhead.py, run on 400 mixed moves with
+    /// an extruder of instant_corner_v 1: corners, straight runs, reversals, Z and
+    /// extrude-only moves) give these speeds and times; f32 keeps the times to 1e-4 s and
+    /// the speeds to 1e-3 mm/s.
+    #[test]
+    fn v014_matches_klipper() {
+        let data = include_str!("../testdata/la_v014.txt");
+        let mut lines = data.lines();
+        let n: usize = lines.next().unwrap().parse().unwrap();
+        let lim = Limits::new(300.0, 3000.0, 5.0, 0.5);
+        let mut la = LookAhead::new();
+        la.set_v014(true);
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let v: Vec<f64> = lines.next().unwrap().split(' ').map(|x| x.parse().unwrap()).collect();
+            let mm = |x: f64| libm::round(x * PM_PER_MM as f64) as Pos;
+            let start = [mm(v[0]), mm(v[1]), mm(v[2]), mm(v[3])];
+            let end = [mm(v[0] + v[4]), mm(v[1] + v[5]), mm(v[2] + v[6]), mm(v[3] + v[7])];
+            let m = Move::new(&lim, start, end, v[8] as f32);
+            // the extruder's calc_junction()
+            let ev2 = match la.queue.last() {
+                Some(prev) if m.axes_r[3] != prev.axes_r[3] => {
+                    let r = 1.0 / (m.axes_r[3] - prev.axes_r[3]).abs();
+                    r * r
+                }
+                _ => m.max_cruise_v2,
+            };
+            out.extend(la.add_move(m, ev2));
+        }
+        out.extend(la.flush(false));
+        assert_eq!(out.len(), n);
+        for (i, m) in out.iter().enumerate() {
+            let w: Vec<f32> = lines.next().unwrap().split(' ').map(|x| x.parse().unwrap()).collect();
+            let got = [m.start_v, m.cruise_v, m.end_v, m.accel_t, m.cruise_t, m.decel_t];
+            for k in 0..6 {
+                // speeds near zero: a near-reversal's junction (sin(theta/2) ~ 1e-7) is below
+                // f32's resolution
+                let tol = if k < 3 { 1e-3 } else { 1e-4 } + 1e-4 * w[k].abs();
+                assert!((got[k] - w[k]).abs() < tol, "move {i} value {k}: {} vs {}", got[k], w[k]);
+            }
+        }
     }
 }

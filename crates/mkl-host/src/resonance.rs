@@ -335,10 +335,15 @@ impl Printer {
         let mut freq = freq_start;
         let old_max_accel = self.th.max_accel;
         let old_a2d = self.th.max_accel_to_decel;
+        let old_mcr = self.th.min_cruise_ratio;
         let max_accel = freq_end * accel_per_hz;
-        self.run_script(&format!(
-            "SET_VELOCITY_LIMIT ACCEL={max_accel:.3} ACCEL_TO_DECEL={max_accel:.3}"
-        ))?;
+        // Klipper v0.11's ACCEL_TO_DECEL; the mainline profile's SET_VELOCITY_LIMIT (v0.14) takes
+        // the same as MINIMUM_CRUISE_RATIO=0
+        self.run_script(&if self.profile.creality {
+            format!("SET_VELOCITY_LIMIT ACCEL={max_accel:.3} ACCEL_TO_DECEL={max_accel:.3}")
+        } else {
+            format!("SET_VELOCITY_LIMIT ACCEL={max_accel:.3} MINIMUM_CRUISE_RATIO=0")
+        })?;
         let shaping_off = self.shapers.is_some() && g.get_int(self, "INPUT_SHAPING", Some(0))? == 0;
         if shaping_off {
             self.disable_shaping();
@@ -351,7 +356,11 @@ impl Printer {
                 let accel = accel_per_hz * freq;
                 let max_v = accel * t_seg;
                 // toolhead.cmd_M204(S=accel), not the macro
-                let mcr = 1. - (self.th.max_accel_to_decel / accel).min(1.);
+                let mcr = if self.profile.creality {
+                    1. - (self.th.max_accel_to_decel / accel).min(1.)
+                } else {
+                    self.th.min_cruise_ratio
+                };
                 self.set_velocity_limit(self.th.max_velocity, accel, self.th.square_corner_velocity, mcr);
                 let l = 0.5 * accel * t_seg * t_seg;
                 let (dx, dy) = axis.point(l);
@@ -373,9 +382,11 @@ impl Printer {
             }
             Ok(())
         })();
-        self.run_script(&format!(
-            "SET_VELOCITY_LIMIT ACCEL={old_max_accel:.3} ACCEL_TO_DECEL={old_a2d:.3}"
-        ))?;
+        self.run_script(&if self.profile.creality {
+            format!("SET_VELOCITY_LIMIT ACCEL={old_max_accel:.3} ACCEL_TO_DECEL={old_a2d:.3}")
+        } else {
+            format!("SET_VELOCITY_LIMIT ACCEL={old_max_accel:.3} MINIMUM_CRUISE_RATIO={old_mcr:.3}")
+        })?;
         if shaping_off {
             self.enable_shaping();
             self.respond_info("Re-enabled [input_shaper]", true);

@@ -1361,7 +1361,44 @@ fn cmd_g4(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     Ok(())
 }
 
+/// SET_VELOCITY_LIMIT as Klipper v0.14 has it (the mainline profile): MINIMUM_CRUISE_RATIO.
+fn cmd_set_velocity_limit_v014(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    let mv = g.get_float_lim(p, "VELOCITY", Some(p.th.max_velocity), None, None, Some(0.), None)?;
+    let ma = g.get_float_lim(p, "ACCEL", Some(p.th.max_accel), None, None, Some(0.), None)?;
+    let scv = g.get_float_lim(
+        p,
+        "SQUARE_CORNER_VELOCITY",
+        Some(p.th.square_corner_velocity),
+        Some(0.),
+        None,
+        None,
+        None,
+    )?;
+    let mcr = g.get_float_lim(
+        p,
+        "MINIMUM_CRUISE_RATIO",
+        Some(p.th.min_cruise_ratio),
+        Some(0.),
+        None,
+        None,
+        Some(1.),
+    )?;
+    let any = ["VELOCITY", "ACCEL", "SQUARE_CORNER_VELOCITY", "MINIMUM_CRUISE_RATIO"]
+        .iter()
+        .any(|k| g.has(k));
+    p.set_velocity_limit(mv, ma, scv, mcr);
+    let msg =
+        format!("max_velocity: {mv:.6}\nmax_accel: {ma:.6}\nminimum_cruise_ratio: {mcr:.6}\nsquare_corner_velocity: {scv:.6}");
+    if !any {
+        p.respond_info(&msg, false);
+    }
+    Ok(())
+}
+
 fn cmd_set_velocity_limit(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    if !p.profile.creality {
+        return cmd_set_velocity_limit_v014(p, g);
+    }
     let mut lim = (
         p.th.max_velocity,
         p.th.max_accel,
@@ -1419,7 +1456,12 @@ fn cmd_m204(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
         return Err(format!("Error on '{}': S must be above 0.0", g.commandline));
     }
     let l = (p.th.max_velocity, accel, p.th.square_corner_velocity);
-    let mcr = 1. - (p.th.max_accel_to_decel / accel).min(1.);
+    // v0.14 keeps the cruise ratio; v0.11 keeps max_accel_to_decel (capped at the new accel)
+    let mcr = if p.profile.creality {
+        1. - (p.th.max_accel_to_decel / accel).min(1.)
+    } else {
+        p.th.min_cruise_ratio
+    };
     p.set_velocity_limit(l.0, l.1, l.2, mcr);
     let cmd = match g.get_opt_float(p, "S")? {
         Some(_) => format!("M204 S{}", crate::vsd::py_float(accel)),

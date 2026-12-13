@@ -142,9 +142,8 @@ Partly supported:
 
 - `SET_FAN_SPEED`: `SPEED=` only. `TEMPLATE=` is refused, because display
   templates aren't ported.
-- `SET_VELOCITY_LIMIT`: takes `ACCEL_TO_DECEL`, not v0.14's
-  `MINIMUM_CRUISE_RATIO`. In `printer.cfg`, `minimum_cruise_ratio` is read
-  and converted.
+- `SET_VELOCITY_LIMIT`: v0.14's `MINIMUM_CRUISE_RATIO` on the mainline
+  profile; v0.11's `ACCEL_TO_DECEL` on the Creality profiles.
 
 Not ported yet, among Klipper's commands: `SET_STEPPER_ENABLE`, `QUERY_ADC`, `SET_EXTRUDER_ROTATION_DISTANCE`,
 `SYNC_EXTRUDER_MOTION`, `ACTIVATE_EXTRUDER`, `MANUAL_STEPPER`,
@@ -218,9 +217,10 @@ behave like Klipper v0.14. So far:
   shaper can differ from Klipper v0.14's. The spectrum is worked out by
   Creality's PSD helper where the system has one (`/usr/bin/calc_psd`),
   and in Rust everywhere else.
-- **The toolhead** shows Klipper v0.11's interface: `max_accel_to_decel` in
-  its status and `ACCEL_TO_DECEL` in `SET_VELOCITY_LIMIT`, where v0.14 has
-  `minimum_cruise_ratio`. Mainsail then shows "Max Accel. to Decel.".
+- **The toolhead** follows v0.14: its look-ahead, `minimum_cruise_ratio`
+  in `[printer]`, in its status and in `SET_VELOCITY_LIMIT`, and
+  `extra_axes` in its status. The Creality profiles keep v0.11's look-ahead
+  and `max_accel_to_decel`.
 - **Other modules** (`virtual_sdcard`, `print_stats`, the ADXL345 and
   resonance code, `PID_CALIBRATE`) were ported from Creality's 1.3.3.46
   files, which are Klipper v0.11 with Creality's changes; the Creality parts

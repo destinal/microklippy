@@ -56,12 +56,12 @@ of docs/architecture/modules.md.
 
 Gaps found so far on the mainline profile (compatibility.md lists the rest):
 
-- The toolhead on v0.14: `minimum_cruise_ratio` in its status and
-  `SET_VELOCITY_LIMIT MINIMUM_CRUISE_RATIO=`, where it still shows v0.11's
-  `max_accel_to_decel` and takes `ACCEL_TO_DECEL`.
 - `[include]` with wildcards, and paths taken from the including file's
   folder.
-- The input-shaper fit on v0.14's (modules.md 3.6).
+- The input-shaper fit on v0.14's (modules.md 3.6), and the shapers
+  themselves: v0.14 redefined ei, 2hump_ei and 3hump_ei (and generalised
+  mzv), so a mainline printer with one of those shapers steps a little
+  differently from Klipper v0.14 (zv, mzv and zvd are unchanged).
 - Sensorless homing's TMC register writes around a homing move follow
   Klipper v0.11's `tmc.py`; v0.14 writes a different set (seen on the Pi 3B +
   Octopus). On that printer (TMC drivers and a BLTouch) the board's object

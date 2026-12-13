@@ -591,6 +591,9 @@ profile switches in the module they change (3.2). Done that way so far:
   deliberate addition: Kalico's figures for the chips its builds name
   `gd32e230x8`, `gd32f303xe` and `gd32f303xb`, which v0.14 would refuse, so
   that Kalico boards (the K1C's) keep their reading;
+- the toolhead: v0.14's look-ahead (its junction, its flush after 0.150 s
+  of moves and its forward pass), `minimum_cruise_ratio` and `extra_axes`;
+  the Creality profiles keep v0.11's look-ahead and `max_accel_to_decel`;
 - `query_endstops` (the same module in v0.11 and v0.14): v0.14 names each
   endstop after its stepper section (`stepper_x`), v0.11 (the Creality
   profiles) by the axis (`x`).

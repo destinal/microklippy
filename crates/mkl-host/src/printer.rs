@@ -495,16 +495,25 @@ impl Printer {
         }
     }
 
-    /// toolhead.ToolHead()'s limits from [printer] (v0.11: max_accel_to_decel).
+    /// toolhead.ToolHead()'s limits from [printer]: v0.14's minimum_cruise_ratio on the
+    /// mainline profile, v0.11's max_accel_to_decel on the Creality profiles.
     fn setup_toolhead(&mut self) -> PResult<()> {
         let cfg = &self.cfg;
         let max_velocity = cfg.get_f64("printer", "max_velocity", None)?;
         let max_accel = cfg.get_f64("printer", "max_accel", None)?;
-        let a2d = match cfg.get_opt_f64("printer", "minimum_cruise_ratio")? {
-            Some(r) => max_accel * (1. - r),
-            None => cfg.get_f64("printer", "max_accel_to_decel", Some(max_accel * 0.5))?,
+        let (a2d, min_cruise_ratio) = if self.profile.creality {
+            let a2d = match cfg.get_opt_f64("printer", "minimum_cruise_ratio")? {
+                Some(r) => max_accel * (1. - r),
+                None => cfg.get_f64("printer", "max_accel_to_decel", Some(max_accel * 0.5))?,
+            };
+            (a2d, 1. - (a2d / max_accel).min(1.))
+        } else {
+            let mcr = crate::bed_mesh::cfg_float(cfg, "printer", "minimum_cruise_ratio", Some(0.5), Some(0.), None, None)?;
+            if mcr >= 1. {
+                return Err("Option 'minimum_cruise_ratio' in section 'printer' must be below 1.0".into());
+            }
+            (max_accel * (1. - mcr), mcr)
         };
-        let min_cruise_ratio = 1. - (a2d / max_accel).min(1.);
         let mut scv = cfg.get_f64("printer", "square_corner_velocity", Some(5.))?;
         if self.profile.creality {
             let cap = cfg.get_f64("printer", "square_corner_max_velocity", Some(200.))?;
@@ -519,7 +528,9 @@ impl Printer {
         self.th.max_accel = max_accel;
         self.th.square_corner_velocity = scv;
         self.th.min_cruise_ratio = min_cruise_ratio;
+        // the look-ahead of the profile's base: v0.11's on the Creality profiles
         self.th.max_accel_to_decel = a2d;
+        self.th.lookahead.set_v014(!self.profile.creality);
         self.th.max_z_velocity = max_z_velocity;
         self.th.max_z_accel = max_z_accel;
         Ok(())
