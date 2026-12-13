@@ -56,7 +56,6 @@ of docs/architecture/modules.md.
 
 Gaps found so far on the mainline profile (compatibility.md lists the rest):
 
-- The input-shaper fit on v0.14's (modules.md 3.6).
 - v0.14's Z input shaper (`shaper_type_z`, `shaper_freq_z`,
   `damping_ratio_z`): the step generation shapes X and Y only.
 - Sensorless homing's TMC register writes around a homing move follow

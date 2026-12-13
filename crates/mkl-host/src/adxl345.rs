@@ -157,6 +157,8 @@ pub struct Accel {
     pub chips: Vec<Adxl345>,
     pub clients: Vec<Option<DumpClient>>,
     pub tester: Option<crate::resonance::ResonanceTester>,
+    /// [resonance_tester] on the mainline profile (Klipper v0.14's)
+    pub tester14: Option<crate::resonance_v014::Tester>,
     /// input_shaper.disable_shaping() is in force (resonance tests)
     pub shaping_disabled: bool,
 }

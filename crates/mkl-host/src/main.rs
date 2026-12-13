@@ -36,6 +36,7 @@ mod prtouch;
 mod prtouch_cal;
 mod query_endstops;
 mod resonance;
+mod resonance_v014;
 mod respond;
 mod safe_z_home;
 mod save_variables;

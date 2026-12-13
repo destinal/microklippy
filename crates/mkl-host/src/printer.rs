@@ -1185,7 +1185,8 @@ impl Printer {
                 self.register_input_shaper_extras()?;
             }
             ("adxl345", _) => self.load_adxl345(name)?,
-            ("resonance_tester", false) => self.load_resonance_tester(name)?,
+            ("resonance_tester", false) if self.profile.creality => self.load_resonance_tester(name)?,
+            ("resonance_tester", false) => self.load_resonance_tester_v014(name)?,
             ("gcode_arcs", false) => self.arc_resolution = Some(self.cfg.get_f64("gcode_arcs", "resolution", Some(1.))?),
             ("display_status", false) => self.load_display_status()?,
             ("virtual_sdcard", false) => self.load_virtual_sdcard(name)?,

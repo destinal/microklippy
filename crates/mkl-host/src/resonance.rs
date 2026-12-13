@@ -12,9 +12,8 @@
 // default) the samples go through shared memory to the firmware's own PSD
 // program, /usr/bin/calc_psd, as stock does. Where that program is missing
 // (a desktop, another printer) the PSD is computed here (shaper_calibrate.rs).
-// On the mainline profile, the Y-to-X copy, CXSAVE_CONFIG, UPDATE_INPUT_SHAPER and
-// using the result at once are off; the fit itself is still v0.11's (not yet
-// rebased onto v0.14's shaper_calibrate.py).
+// The mainline profile has Klipper v0.14's resonance tests and fit instead
+// (resonance_v014.rs).
 
 use crate::adxl345::QueryHelper;
 use crate::gcode::GCmd;
@@ -521,7 +520,7 @@ impl Printer {
 
     /// Waits for a background calculation, as the reactor runs on ("Wait for
     /// calculations.." every 5 s).
-    fn wait_background<T: Send + 'static>(&mut self, rx: std::sync::mpsc::Receiver<T>, log: bool) -> PResult<T> {
+    pub(crate) fn wait_background<T: Send + 'static>(&mut self, rx: std::sync::mpsc::Receiver<T>, log: bool) -> PResult<T> {
         let mut last_report = crate::clock::now();
         loop {
             match rx.try_recv() {
@@ -538,7 +537,12 @@ impl Printer {
         }
     }
 
-    /// process_accelerometer_data(): the PSD computed off the planning thread.
+    /// process_accelerometer_data(): the PSD computed off the planning thread (the same in
+    /// Klipper v0.11 and v0.14).
+    pub(crate) fn process_accelerometer_data_v014(&mut self, h: &QueryHelper) -> PResult<CalibrationData> {
+        self.process_accelerometer_data(h)
+    }
+
     fn process_accelerometer_data(&mut self, h: &QueryHelper) -> PResult<CalibrationData> {
         let samples = self.accel_get_samples(h);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -759,7 +763,7 @@ fn py_round(x: f64) -> f64 {
 }
 
 /// The calculation threads run niced, as stock's calculation processes (os.nice(10)).
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     // SAFETY: setpriority on the calling thread only (Linux: a thread id is a process id)
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;

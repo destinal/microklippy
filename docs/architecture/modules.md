@@ -603,15 +603,12 @@ profile switches in the module they change (3.2). Done that way so far:
   endstop after its stepper section (`stepper_x`), v0.11 (the Creality
   profiles) by the axis (`x`).
 
-Still to do: `resonance_tester` and `shaper_calibrate` are the port of
-Creality's 1.3.3.46 files (Klipper v0.11 with Creality's changes). On the
-mainline profile Creality's additions are off (the Y-to-X copy,
-`CXSAVE_CONFIG`, `UPDATE_INPUT_SHAPER`), but the fit itself is still
-v0.11's: v0.14 changed the low-frequency noise handling, the damping ratios
-tried, the square corner velocity in the smoothing and the way data sets
-combine, so a mainline printer's recommended shaper can differ from Klipper
-v0.14's. It is to be rebased the same way, with v0.11's fit behind the
-Creality profiles.
+- `resonance_tester` and `shaper_calibrate` (`resonance_v014.rs` and
+  `shaper_calibrate.rs`'s `v014`): v0.14's test generator, test moves,
+  options, fit, CSV files and the result put to use at once. The Creality
+  profiles keep the port of Creality's 1.3.3.46 files (`resonance.rs`:
+  Klipper v0.11 with Creality's changes: the Y-to-X copy, `CXSAVE_CONFIG`,
+  `UPDATE_INPUT_SHAPER`, `calc_psd`, the `AUTOTUNE_SHAPERS` macro's list).
 
 ### 3.7 Keeping the lists current
 

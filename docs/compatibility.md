@@ -113,7 +113,7 @@ Klipper refuses to start. A misspelt option is therefore not an error.
 | probing and levelling | `[probe]`, `[bltouch]` (CR-Touch too), `[bed_mesh]` with stored profiles, adaptive meshes and the zero reference (mainline v0.14) | | `[z_tilt]`, `[quad_gantry_level]`, `[screws_tilt_adjust]`, `[bed_screws]`, `[axis_twist_compensation]`, `[skew_correction]`, eddy-current probes, `[smart_effector]` |
 | heaters and sensors | `[heater_bed]`, the extruder's heater, PID and bang-bang (`watermark`) control, `[verify_heater]`, `[temperature_sensor]` with Klipper's common thermistors, `temperature_mcu` and `temperature_host` | | `[heater_generic]`, `[thermistor]` with your own coefficients, `[adc_temperature]`, PT100/PT1000, MAX31865 and thermocouple boards, other sensor chips, Kalico's MPC control |
 | fans and pins | `[fan]`, `[heater_fan]`, `[fan_generic]`, `[output_pin]`, `[multi_pin]`, `[static_digital_output]`, `[temperature_fan]` | no `hardware_pwm`; `tachometer_pin` is accepted but no speed is reported; `[output_pin]`: no `static_value`; `[temperature_fan]`: `watermark` control only | `[controller_fan]`, `[servo]`, `[led]`, `[neopixel]`, `[dotstar]`, `[display]`, `[display_template]` |
-| motion and input shaping | `[input_shaper]` (zv, mzv, zvd, ei, 2hump_ei, 3hump_ei; per axis, with damping; on the mainline profile v0.14's definitions and its `name(args)` form, such as `mzv(n=4, t=0.9)`), pressure advance, `[gcode_arcs]`, `[adxl345]` (hardware or software SPI), `[resonance_tester]` | `[input_shaper]`: no Z shaper (v0.14's `shaper_type_z`, `shaper_freq_z`, `damping_ratio_z`); `SHAPER_CALIBRATE` uses Klipper v0.11's fit (see "Differences from mainline Klipper") | `[firmware_retraction]`, accelerometers other than the ADXL345 |
+| motion and input shaping | `[input_shaper]` (zv, mzv, zvd, ei, 2hump_ei, 3hump_ei; per axis, with damping; on the mainline profile v0.14's definitions and its `name(args)` form, such as `mzv(n=4, t=0.9)`), pressure advance, `[gcode_arcs]`, `[adxl345]` (hardware or software SPI), `[resonance_tester]` | `[input_shaper]`: no Z shaper (v0.14's `shaper_type_z`, `shaper_freq_z`, `damping_ratio_z`) | `[firmware_retraction]`, accelerometers other than the ADXL345 |
 | printing | `[virtual_sdcard]`, `[pause_resume]`, `[display_status]`, `[exclude_object]`, `[idle_timeout]`, `[filament_switch_sensor]` | | `[filament_motion_sensor]`, `[sdcard_loop]` |
 | macros | `[gcode_macro]` (variables, `rename_existing`, `params`, `rawparams`, `printer`, the `action_*` calls), `[delayed_gcode]`, `[respond]`, `[save_variables]` | Jinja: the block form `{% set x %}...{% endset %}` isn't supported | `[gcode_button]`; add-ons written in Python (Shake&Tune, KAMP's Python parts, anything copied into `klippy/extras`): microklippy can't load Python |
 | Creality modules (Creality profiles only) | `[custom_macro]`, `[fan_feedback]`, `[bl24c16f]`, `[prtouch_v2]` (the K1 line's version 1 and the KE's build), `[z_compensate]` (KE) | | prtouch versions 2 (K1 Max) and 3 |
@@ -210,13 +210,15 @@ behave like Klipper v0.14. So far:
 - **Following v0.14:** `probe`, `manual_probe`, `bed_mesh` and `bltouch`
   ([modules.md 3.6](architecture/modules.md#36-core-modules-on-mainline-v014)),
   `SET_KINEMATIC_POSITION`, and the v0.14 board protocol (above).
-- **Input shaper calibration** still uses Klipper v0.11's fit. v0.14 changed
-  the low-frequency noise handling, the damping ratios it tries, the
-  square corner velocity used for the smoothing, and how several data sets
-  combine, so the recommended
-  shaper can differ from Klipper v0.14's. The spectrum is worked out by
-  Creality's PSD helper where the system has one (`/usr/bin/calc_psd`),
-  and in Rust everywhere else.
+- **Resonance tests and input shaper calibration** follow v0.14:
+  `TEST_RESONANCES`, `SHAPER_CALIBRATE` and `MEASURE_AXES_NOISE` with its
+  test (vibrations with a slow sweep on top, its options and parameters, Z
+  and any direction), its fit (the low frequencies tapered, the square
+  corner velocity in the smoothing, each probe point and chip as its own
+  data set) and its CSV files; the result is put to use at once, as v0.14
+  does. The Creality profiles keep v0.11's test and fit with Creality's
+  changes, and Creality's PSD helper (`/usr/bin/calc_psd`) where the system
+  has one.
 - **The input shapers** follow v0.14: its ei, 2hump_ei and 3hump_ei, its
   mzv with any number of pulses (`mzv(n=4, t=0.9)`), the largest damping
   ratio each takes, and its `SET_INPUT_SHAPER` replies and refusals. The
@@ -226,8 +228,8 @@ behave like Klipper v0.14. So far:
   in `[printer]`, in its status and in `SET_VELOCITY_LIMIT`, and
   `extra_axes` in its status. The Creality profiles keep v0.11's look-ahead
   and `max_accel_to_decel`.
-- **Other modules** (`virtual_sdcard`, `print_stats`, the ADXL345 and
-  resonance code, `PID_CALIBRATE`) were ported from Creality's 1.3.3.46
+- **Other modules** (`virtual_sdcard`, `print_stats`, the ADXL345 code,
+  `PID_CALIBRATE`) were ported from Creality's 1.3.3.46
   files, which are Klipper v0.11 with Creality's changes; the Creality parts
   are off on the mainline profile. They haven't been rebased onto v0.14.
 - **Steps:** the motion core keeps time in whole nanoseconds and geometry in

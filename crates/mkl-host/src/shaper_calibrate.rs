@@ -343,6 +343,8 @@ pub fn calc_freq_response(data: &[[f64; 4]]) -> Option<CalibrationData> {
 pub struct CalibrationResult {
     pub name: String,
     pub freq: f64,
+    /// v0.14: the frequencies `vals` are given at (a 0.2 Hz grid); empty for v0.11's fit
+    pub freq_bins: Vec<f64>,
     pub vals: Vec<f64>,
     pub vibrs: f64,
     pub smoothing: f64,
@@ -437,7 +439,7 @@ pub fn find_shaper_max_accel(a: &[f64], t: &[f64]) -> f64 {
 }
 
 /// np.arange(start, stop, step)
-fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
+pub fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
     let n = ((stop - start) / step).ceil().max(0.) as usize;
     (0..n).map(|i| start + i as f64 * step).collect()
 }
@@ -482,6 +484,7 @@ pub fn fit_shaper(name: &str, min_freq: f64, data: &CalibrationData, max_smoothi
         results.push(CalibrationResult {
             name: name.to_string(),
             freq: test_freq,
+            freq_bins: Vec::new(),
             vals: shaper_vals,
             vibrs: shaper_vibrations,
             smoothing,
@@ -497,6 +500,7 @@ pub fn fit_shaper(name: &str, min_freq: f64, data: &CalibrationData, max_smoothi
         return CalibrationResult {
             name: name.to_string(),
             freq: 0.,
+            freq_bins: Vec::new(),
             vals: Vec::new(),
             vibrs: 0.,
             smoothing: 0.,
@@ -579,8 +583,400 @@ pub fn calibration_csv(data: &CalibrationData, shapers: &[CalibrationResult]) ->
     out
 }
 
+/// Klipper v0.14's shaper_calibrate.py (Copyright (C) 2020-2024 Dmitry Butyugin
+/// <dmbutyugin@google.com>, GPLv3), for the mainline profile: data sets kept apart (one per
+/// probe point and chip), the low frequencies tapered rather than cut, the square corner
+/// velocity in the smoothing, the fit over each data set and the results on a 0.2 Hz grid,
+/// v0.14's shapers. The PSD itself (calc_freq_response()) is the same in both versions.
+pub mod v014 {
+    use super::*;
+    use mkl_motion::shaper_defs::v014 as defs;
+
+    pub const AUTOTUNE_SHAPERS: [&str; 5] = ["zv", "mzv", "ei", "2hump_ei", "3hump_ei"];
+
+    /// CalibrationData with its name; `sets` are the data sets add_data() joined to it.
+    #[derive(Clone, Debug)]
+    pub struct Data {
+        pub name: String,
+        pub d: CalibrationData,
+        pub sets: Vec<Data>,
+    }
+
+    impl Data {
+        pub fn new(name: &str, d: CalibrationData) -> Self {
+            Data {
+                name: name.to_string(),
+                d,
+                sets: Vec::new(),
+            }
+        }
+
+        /// add_data(): the other's data sets kept as they are.
+        pub fn add_data(&mut self, other: Data) {
+            let Data { name, d, sets } = other;
+            self.sets.push(Data::new(&name, d));
+            self.sets.extend(sets);
+        }
+
+        /// get_datasets(): this one, then those added.
+        pub fn datasets(&self) -> Vec<&Data> {
+            let mut v = vec![self];
+            v.extend(self.sets.iter());
+            v
+        }
+
+        /// normalize_to_frequencies(): each PSD over (f + 0.1), and below 2 * MIN_FREQ tapered by
+        /// exp(1 - (2 * MIN_FREQ / (f + 0.1))^2).
+        pub fn normalize_to_frequencies(&mut self) {
+            let bins = self.d.freq_bins.clone();
+            for psd in self.d.psds_mut() {
+                for (p, &f) in psd.iter_mut().zip(&bins) {
+                    *p /= f + 0.1;
+                }
+                for (p, &f) in psd.iter_mut().zip(&bins) {
+                    if f < 2. * MIN_FREQ {
+                        let x = 2. * MIN_FREQ / (f + 0.1);
+                        *p *= (-(x * x) + 1.).exp();
+                    }
+                }
+            }
+            for s in self.sets.iter_mut() {
+                s.normalize_to_frequencies();
+            }
+        }
+    }
+
+    /// _get_shaper_smoothing() with v0.14's square corner velocity.
+    pub fn smoothing(a: &[f64], t: &[f64], accel: f64, scv: f64) -> f64 {
+        shaper_smoothing(a, t, accel, scv)
+    }
+
+    /// _bisect(): v0.14 gives 0 when even the smallest value fails.
+    fn bisect(f: impl Fn(f64) -> bool) -> f64 {
+        if !f(1e-9) {
+            return 0.;
+        }
+        super::bisect(f)
+    }
+
+    /// find_shaper_max_accel()
+    pub fn find_shaper_max_accel(a: &[f64], t: &[f64], scv: f64) -> f64 {
+        bisect(|accel| smoothing(a, t, accel, scv) <= 0.12)
+    }
+
+    fn maximum_into(acc: &mut [f64], v: &[f64]) {
+        for (x, &y) in acc.iter_mut().zip(v) {
+            // np.maximum: a NaN wins
+            if y > *x || y.is_nan() {
+                *x = y;
+            }
+        }
+    }
+
+    /// fit_shaper() with v0.14's defaults (the frequencies from the shaper's min_freq to 150 Hz
+    /// in 0.2 Hz steps, damping ratio 0.1, the test damping ratios 0.075, 0.1, 0.15): the
+    /// selected result first, then every frequency's, highest frequency first.
+    pub fn fit_shaper(
+        name: &str,
+        data: &Data,
+        scv: f64,
+        max_smoothing: Option<f64>,
+        max_vibrations: Option<f64>,
+        max_freq: Option<f64>,
+    ) -> Vec<CalibrationResult> {
+        let Some(cfg) = defs::get_shaper_cfg(name) else {
+            return Vec::new();
+        };
+        let freq_end = MAX_SHAPER_FREQ;
+        let freq_start = cfg.min_freq.min(freq_end - 1e-7);
+        let test_freqs = arange(freq_start, freq_end, 0.2);
+        let tmax = test_freqs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let max_freq = max_freq.filter(|&m| m != 0.).unwrap_or(MAX_FREQ).max(tmax);
+        let sets = data.datasets();
+        let mut min_freq = max_freq;
+        for s in &sets {
+            let m = s.d.freq_bins.iter().cloned().fold(f64::INFINITY, f64::min);
+            min_freq = min_freq.min(m);
+        }
+        // each data set's bins up to max_freq
+        let cut: Vec<(Vec<f64>, Vec<f64>)> = sets
+            .iter()
+            .map(|s| {
+                let keep: Vec<usize> = (0..s.d.freq_bins.len()).filter(|&i| s.d.freq_bins[i] <= max_freq).collect();
+                (
+                    keep.iter().map(|&i| s.d.freq_bins[i]).collect(),
+                    keep.iter().map(|&i| s.d.psd_sum[i]).collect(),
+                )
+            })
+            .collect();
+        let shaper_freq_bins = arange(min_freq, max_freq, 0.2);
+        let mut best: Option<usize> = None;
+        let mut results: Vec<CalibrationResult> = Vec::new();
+        for &test_freq in test_freqs.iter().rev() {
+            let mut shaper_vibrations = 0.;
+            let (a, t) = defs::init_shaper(name, test_freq, DEFAULT_DAMPING_RATIO)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let shaper_smoothing = smoothing(&a, &t, 5000., scv);
+            if let (Some(ms), Some(b)) = (max_smoothing.filter(|&m| m != 0.), best) {
+                if shaper_smoothing > ms {
+                    let mut out = vec![results[b].clone()];
+                    out.extend(results);
+                    return out;
+                }
+            }
+            let max_accel = find_shaper_max_accel(&a, &t, scv);
+            let mut all_vals = Vec::new();
+            for (freq_bins, psd) in &cut {
+                let mut shaper_vals = vec![0f64; freq_bins.len()];
+                // the printer's damping ratio is unknown: the worst of the test ones
+                for &dr in TEST_DAMPING_RATIOS.iter() {
+                    let (vibrations, vals) = estimate_remaining_vibrations(&a, &t, dr, freq_bins, psd);
+                    maximum_into(&mut shaper_vals, &vals);
+                    if vibrations > shaper_vibrations {
+                        shaper_vibrations = vibrations;
+                    }
+                }
+                all_vals.push(shaper_vals);
+            }
+            let shaper_score = shaper_smoothing * (shaper_vibrations.powf(1.5) + shaper_vibrations * 0.2 + 0.01);
+            let mut shaper_vals = vec![0f64; shaper_freq_bins.len()];
+            for ((freq_bins, _), vals) in cut.iter().zip(&all_vals) {
+                maximum_into(&mut shaper_vals, &np_interp(&shaper_freq_bins, freq_bins, vals));
+            }
+            results.push(CalibrationResult {
+                name: name.to_string(),
+                freq: test_freq,
+                freq_bins: shaper_freq_bins.clone(),
+                vals: shaper_vals,
+                vibrs: shaper_vibrations,
+                smoothing: shaper_smoothing,
+                score: shaper_score,
+                max_accel,
+            });
+            let last = results.len() - 1;
+            if best.is_none_or(|b| results[b].vibrs > results[last].vibrs) {
+                best = Some(last);
+            }
+        }
+        let Some(b) = best else { return Vec::new() };
+        // the 'optimal' one: not much worse than the best, with much less smoothing
+        let mut selected = b;
+        for (i, r) in results.iter().enumerate().rev() {
+            let bv = results[b].vibrs;
+            if r.vibrs < bv * 1.1 + 0.0005 && (r.score < results[selected].score || max_vibrations.is_some_and(|m| bv > m)) {
+                selected = i;
+            }
+        }
+        let mut out = vec![results[selected].clone()];
+        out.extend(results);
+        out
+    }
+
+    /// find_best_shaper()'s choice after one shaper's fit: the new best, and the shaper to
+    /// report and keep for that type (fit[0], or a better result of its own fit).
+    pub fn take_fit(
+        best: Option<CalibrationResult>,
+        mut fit: Vec<CalibrationResult>,
+        max_vibrations: Option<f64>,
+    ) -> (CalibrationResult, CalibrationResult) {
+        let results = fit.split_off(1);
+        let mut shaper = fit.remove(0);
+        let mut best = match best {
+            None => shaper.clone(),
+            Some(b) => {
+                if shaper.score * 1.2 < b.score
+                    || (shaper.score * 1.05 < b.score && shaper.smoothing * 1.1 < b.smoothing)
+                    || max_vibrations.is_some_and(|m| b.vibrs > m && shaper.vibrs < b.vibrs)
+                {
+                    shaper.clone()
+                } else {
+                    b
+                }
+            }
+        };
+        for s in results.into_iter().rev() {
+            if s.vibrs < best.vibrs && s.smoothing < best.smoothing {
+                shaper = s;
+                best = shaper.clone();
+            }
+        }
+        (best, shaper)
+    }
+
+    /// find_best_shaper()'s last word: a zv best gives way to the first other shaper with a
+    /// tenth less vibration.
+    pub fn final_choice(best: CalibrationResult, all: &[CalibrationResult]) -> CalibrationResult {
+        if best.name == "zv" {
+            if let Some(t) = all.iter().find(|t| t.name != "zv" && t.vibrs * 1.1 < best.vibrs) {
+                return t.clone();
+            }
+        }
+        best
+    }
+
+    /// The two lines find_best_shaper() logs for a fitted shaper.
+    pub fn fitted_lines(s: &CalibrationResult) -> [String; 2] {
+        [
+            format!(
+                "Fitted shaper '{}' frequency = {:.1} Hz (vibrations = {:.1}%, smoothing ~= {:.3})",
+                s.name,
+                s.freq,
+                s.vibrs * 100.,
+                s.smoothing
+            ),
+            format!(
+                "To avoid too much smoothing with '{}', suggested max_accel <= {:.0} mm/sec^2",
+                s.name,
+                py_round(s.max_accel / 100.) * 100.
+            ),
+        ]
+    }
+
+    /// find_best_shaper() in one thread (calibrate_shaper.py's use): the best shaper and each
+    /// type's, with the lines it logs.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn find_best_shaper(
+        data: &Data,
+        scv: f64,
+        max_smoothing: Option<f64>,
+        max_vibrations: Option<f64>,
+        max_freq: Option<f64>,
+        logger: &mut dyn FnMut(String),
+    ) -> Option<(CalibrationResult, Vec<CalibrationResult>)> {
+        let mut best = None;
+        let mut all = Vec::new();
+        for name in AUTOTUNE_SHAPERS {
+            let fit = fit_shaper(name, data, scv, max_smoothing, max_vibrations, max_freq);
+            if fit.is_empty() {
+                continue;
+            }
+            let (b, shaper) = take_fit(best, fit, max_vibrations);
+            best = Some(b);
+            for l in fitted_lines(&shaper) {
+                logger(l);
+            }
+            all.push(shaper);
+        }
+        Some((final_choice(best?, &all), all))
+    }
+
+    /// Python 3's round(): halves to even.
+    pub fn py_round(x: f64) -> f64 {
+        let r = x.round();
+        if (x - x.trunc()).abs() == 0.5 {
+            2. * (x / 2.).round()
+        } else {
+            r
+        }
+    }
+
+    fn escape_for_csv(name: &str) -> String {
+        let n = name.replace('"', "\"\"");
+        if n.contains(',') {
+            format!("\"{n}\"")
+        } else {
+            n
+        }
+    }
+
+    /// save_calibration_data()'s CSV: one data set's PSDs per axis, or each data set's sum over
+    /// the shapers' grid; then each shaper's vals, by row number as v0.14 writes them.
+    pub fn calibration_csv(data: &Data, shapers: &[CalibrationResult], max_freq: Option<f64>) -> String {
+        let max_freq = max_freq.filter(|&m| m != 0.).unwrap_or(MAX_FREQ);
+        let sets = data.datasets();
+        let (freq_bins, psds): (Vec<f64>, Vec<Vec<f64>>) = if sets.len() > 1 {
+            let fb = match shapers.first() {
+                Some(s) => s.freq_bins.clone(),
+                None => {
+                    let mut min_freq = max_freq;
+                    for s in &sets {
+                        min_freq = min_freq.min(s.d.freq_bins.iter().cloned().fold(f64::INFINITY, f64::min));
+                    }
+                    arange(min_freq, max_freq, 0.2)
+                }
+            };
+            let p = sets.iter().map(|s| np_interp(&fb, &s.d.freq_bins, &s.d.psd_sum)).collect();
+            (fb, p)
+        } else {
+            let d = &data.d;
+            (
+                d.freq_bins.clone(),
+                vec![d.psd_x.clone(), d.psd_y.clone(), d.psd_z.clone(), d.psd_sum.clone()],
+            )
+        };
+        let mut out = String::from("freq,");
+        if sets.len() > 1 {
+            out.push_str(&sets.iter().map(|s| escape_for_csv(&s.name)).collect::<Vec<_>>().join(","));
+        } else {
+            out.push_str("psd_x,psd_y,psd_z,psd_xyz");
+        }
+        if !shapers.is_empty() {
+            out.push_str(",shapers:");
+            for s in shapers {
+                out.push_str(&format!(",{}({:.1})", s.name, s.freq));
+            }
+        }
+        out.push('\n');
+        for (i, &f) in freq_bins.iter().enumerate() {
+            if f >= max_freq {
+                break;
+            }
+            out.push_str(&format!("{f:.1}"));
+            for p in &psds {
+                out.push(',');
+                out.push_str(&py_e3(p[i]));
+            }
+            if !shapers.is_empty() {
+                out.push(',');
+                for s in shapers {
+                    out.push_str(&format!(",{:.3}", s.vals.get(i).copied().unwrap_or(0.)));
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// Klipper v0.14's scripts/calibrate_shaper.py on a raw accelerometer file (MKL_RAW;
+    /// MKL_SCV, MKL_MAX_FREQ, MKL_CSV to write the calibration CSV): run by hand with
+    /// `cargo test -- --ignored v014_calibrate_shaper_file --nocapture`.
+    #[test]
+    #[ignore]
+    fn v014_calibrate_shaper_file() {
+        let path = std::env::var("MKL_RAW").expect("MKL_RAW");
+        let env_f = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let samples: Vec<[f64; 4]> = text
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .map(|l| {
+                let v: Vec<f64> = l.split(',').map(|x| x.trim().parse().unwrap()).collect();
+                [v[0], v[1], v[2], v[3]]
+            })
+            .collect();
+        let mut data = v014::Data::new(&path, calc_freq_response(&samples).unwrap());
+        data.normalize_to_frequencies();
+        println!("Processing resonances from {path}");
+        let (best, all) = v014::find_best_shaper(
+            &data,
+            env_f("MKL_SCV").unwrap_or(5.),
+            None,
+            None,
+            env_f("MKL_MAX_FREQ"),
+            &mut |l| println!("{l}"),
+        )
+        .unwrap();
+        println!("Recommended shaper is {} @ {:.1} Hz", best.name, best.freq);
+        if let Ok(out) = std::env::var("MKL_CSV") {
+            std::fs::write(out, v014::calibration_csv(&data, &all, env_f("MKL_MAX_FREQ"))).unwrap();
+        }
+    }
     use super::*;
 
     #[test]
