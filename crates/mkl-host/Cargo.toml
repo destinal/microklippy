@@ -18,3 +18,9 @@ mkl-config = { path = "../mkl-config" }
 libc = "0.2"
 mkl-jinja = { path = "../mkl-jinja" }
 serde_json = { workspace = true, features = ["std"] }
+
+[features]
+default = ["phase-correction"]
+# [phase_correction]: the port of tetsu97's klipper-phase-correction plugin (src/phase_correction.rs);
+# without it the section is refused as any other microklippy does not have
+phase-correction = []

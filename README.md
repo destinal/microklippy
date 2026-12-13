@@ -181,6 +181,19 @@ Since then (phase 3, through the stock-printer pilots above): several
 boards, probes and bed meshes, TMC2208 and TMC2209 drivers, macros, Klippy's
 API socket. Not yet: the ESP32-P4 port itself (docs/roadmap.md).
 
+Phase correction, an optional module: a port of
+[klipper-phase-correction](https://github.com/tetsu97/klipper-phase-correction)
+by tetsu97 (v0.16.0, GPLv3), which follows Prusa's phase stepping. It is on
+for a printer whose `printer.cfg` has a `[phase_correction]` section, as with
+the plugin installed in Klipper, and it can be left out of a build (the cargo
+feature `phase-correction`, on by default). The motors' error over their
+electrical cycle is measured with the accelerometer and cancelled by step
+timing; the plugin's profile.json, its calibration and verification, its
+status object and API endpoints, so its web panel and its Mainsail panel work
+through Moonraker. Compared with Klipper v0.14.0 running the plugin on the
+same emulated printer: the same correction applied to the steps, the same
+reduction of the motor vibration (scribbler's true head, about -96 %).
+
 ### Phase 2 results
 
 The bench: a BigTreeTech Octopus v1.1 simulated by scribbler, running

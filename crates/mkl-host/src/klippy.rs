@@ -566,6 +566,15 @@ impl Printer {
             "bed_mesh/dump_mesh" if self.bed_mesh.is_some() && !self.profile.creality => {
                 self.bed_mesh_dump_request(client, id, params)
             }
+            m if m.starts_with("phase_correction/") && self.pc.is_some() => match self.pc_endpoint(m, params) {
+                Some(r) => r.map(Some),
+                None => Err(self.cx(
+                    "key184",
+                    &format!("webhooks: No registered callback for path '{m}'"),
+                    &[m],
+                    None,
+                )),
+            },
             _ => match self.vendor_endpoint(client, id, method, params)? {
                 // answered later (a script waiting for the G-code mutex)
                 Some(Value::Undefined) => Ok(None),
@@ -605,6 +614,7 @@ impl Printer {
             v.push("bed_mesh/dump_mesh".to_string());
         }
         v.extend(self.vendor_endpoint_names());
+        v.extend(self.pc_endpoint_names());
         v
     }
 

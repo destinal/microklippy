@@ -610,6 +610,12 @@ profile switches in the module they change (3.2). Done that way so far:
   Klipper v0.11 with Creality's changes: the Y-to-X copy, `CXSAVE_CONFIG`,
   `UPDATE_INPUT_SHAPER`, `calc_psd`, the `AUTOTUNE_SHAPERS` macro's list).
 
+Beyond mainline, as optional modules: phase correction (`[phase_correction]`,
+a port of tetsu97's klipper-phase-correction plugin), present in a build
+with the `mkl-host` cargo feature `phase-correction` (on by default) and in
+use only where `printer.cfg` has its section. Without it the section is
+refused as any other microklippy doesn't have.
+
 ### 3.7 Keeping the lists current
 
 Every deliberate difference, from a vendor's stock firmware or from mainline

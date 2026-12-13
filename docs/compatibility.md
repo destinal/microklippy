@@ -264,10 +264,13 @@ Creality's own endpoints (`pause_resume/*`, `breakheater`, `get_mesh`,
 ### Add-ons
 
 - **Phase correction** (a port of the klipper-phase-correction plugin,
-  v0.16.0) lives on the `phase-correction` branch, not in main yet. On an
-  emulated CB1 with an Octopus on Klipper v0.14, it corrected the motors as
-  well as the plugin does under Klipper with the same profile, and the
-  plugin's Mainsail panel and standalone panel worked. Missing there: the
+  v0.16.0) is an optional module: on for a printer whose `printer.cfg` has
+  a `[phase_correction]` section, as with the plugin installed in Klipper,
+  and left out of a build without the cargo feature `phase-correction` (on
+  by default). On an emulated CB1 with an Octopus on Klipper v0.14, it
+  corrected the motors as well as the plugin does under Klipper with the
+  same profile, and the plugin's Mainsail panel and standalone panel
+  worked. Missing there: the
   plugin's handling of weak low-speed points, settings saved from the panel,
   Shake&Tune, motor groups, IDEX and several other parts of the plugin.
 - **Python add-ons** (Shake&Tune, KAMP's Python parts and the like) can't

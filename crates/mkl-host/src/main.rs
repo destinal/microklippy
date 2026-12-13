@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 // microklippy: a Klipper host without Python. Takes klippy.py's command line
 // (printer.cfg, -l LOG, -a SOCKET), so that a vendor's start script can run
 // it in Klippy's place, and keeps the desktop options of the bench.
@@ -28,6 +29,11 @@ mod manual_probe;
 mod motion;
 mod msgs;
 mod objects;
+#[cfg(feature = "phase-correction")]
+mod phase_correction;
+#[cfg(not(feature = "phase-correction"))]
+#[path = "phase_correction_off.rs"]
+mod phase_correction;
 mod pid_calibrate;
 mod port;
 mod printer;
@@ -367,6 +373,8 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
         // (their position queries)
         p.bltouch_connect();
         p.query_stepper_positions()?;
+        // phase_correction: its motors' drivers, its profile
+        p.phase_correction_connect()?;
         // bed_mesh's klippy:connect
         p.bed_mesh_connect()?;
         Ok(())

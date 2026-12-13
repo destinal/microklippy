@@ -179,6 +179,19 @@ pub enum ToMotion {
         axis: usize,
         pulses: mkl_motion::itersolve::Pulses,
     },
+    /// Phase correction (phase_correction.rs): a stepper's correction (None: off) and its step
+    /// compression tolerance (board ticks), applied at a standstill.
+    #[cfg_attr(not(feature = "phase-correction"), allow(dead_code))]
+    SetPhase {
+        stepper: usize,
+        filter: Option<Box<mkl_motion::phase::PhaseFilter>>,
+        max_error_ticks: u32,
+    },
+    /// Phase correction muted (homing and probing moves) or not, on every corrected stepper.
+    #[cfg_attr(not(feature = "phase-correction"), allow(dead_code))]
+    PhaseMute {
+        mute: bool,
+    },
     /// The extruder's pressure advance (s) and smoothing time (s; 0: pressure advance off).
     SetPressureAdvance {
         pa: f32,
@@ -221,6 +234,8 @@ pub struct MotionState {
     pub commanded_pos: i64,
     pub mcu_pos: i64,
     pub past_mcu_pos: i64,
+    /// Its commanded position (pm) where its board position is 0.
+    pub origin: i64,
 }
 
 /// Motion to planning. (The send and receive times go with every answer, as

@@ -310,7 +310,7 @@ about 2.5 times less CPU for it.
     with Moonraker on its socket. That work also added Klipper v0.14's
     firmware messages (the batched `query_analog_in`, the ADXL345's bulk
     sensor protocol), `temperature_host` and the STM32F4's temperature
-    calibration, on the branch `phase-correction`.
+    calibration, all now in main.
   - Four A53 cores and 1 GB are plenty for microklippy beside Moonraker
     and the vendor's programs. The SV08 and the stock Creator 5 are near
     mainline; the U1 changes Klipper's MCU commands, so it needs a large
