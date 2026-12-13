@@ -177,7 +177,8 @@ impl Printer {
                 Err(_) => format!("{e}\n{restart}"),
             }
         } else {
-            format!("{e}\n{restart}")
+            // klippy.py's message_restart starts with a newline
+            format!("{e}\n\n{restart}")
         };
         self.set_state(State::Error, &msg);
     }

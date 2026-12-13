@@ -107,7 +107,7 @@ Klipper refuses to start. A misspelt option is therefore not an error.
 
 | area | supported | partly (what's missing) | not ported yet |
 |---|---|---|---|
-| printer and boards | `[printer]` (cartesian, corexy), `[mcu]`, `[mcu NAME]`, `[board_pins]`, `[duplicate_pin_override]` | `[include FILE]`: a single file (no wildcards), its path taken from `printer.cfg`'s folder | other kinematics (delta, corexz, hybrid, polar, ...), `[dual_carriage]`, CAN boards |
+| printer and boards | `[printer]` (cartesian, corexy), `[mcu]`, `[mcu NAME]`, `[board_pins]`, `[duplicate_pin_override]`, `[include]` (wildcards, paths from the including file's folder, as Klipper) | | other kinematics (delta, corexz, hybrid, polar, ...), `[dual_carriage]`, CAN boards |
 | steppers and drivers | `[stepper_x]`, `[stepper_y]`, `[stepper_z]`, `[extruder]` (one), `[tmc2209]`, `[tmc2208]` | TMC: no `select_pins` | `[stepper_z1]` and other extra steppers, `[extruder1]`, `[extruder_stepper]`, `[manual_stepper]`, SPI TMC drivers |
 | homing | `[safe_z_home]` (mainline v0.14, all its options), `[homing_override]`, `[force_move]`, sensorless homing (`tmc2209_stepper_x:virtual_endstop`) | | `[endstop_phase]` |
 | probing and levelling | `[probe]`, `[bltouch]` (CR-Touch too), `[bed_mesh]` with stored profiles, adaptive meshes and the zero reference (mainline v0.14) | | `[z_tilt]`, `[quad_gantry_level]`, `[screws_tilt_adjust]`, `[bed_screws]`, `[axis_twist_compensation]`, `[skew_correction]`, eddy-current probes, `[smart_effector]` |
@@ -229,8 +229,8 @@ behave like Klipper v0.14. So far:
   single precision. On the phase 2 prints its step times lay within about
   26 us of the steps Klipper v0.12 sent, with the same counts and directions;
   Klipper places steps up to 25 us from their true time itself.
-- **Configuration:** unread options are logged, not refused; `[include]`
-  takes no wildcards; Python modules can't be loaded.
+- **Configuration:** unread options are logged, not refused; Python modules
+  can't be loaded.
 
 ## Moonraker and front-ends
 

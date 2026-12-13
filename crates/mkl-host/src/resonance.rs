@@ -265,13 +265,7 @@ impl Printer {
     fn reload_input_shaper(&mut self) -> PResult<()> {
         let cfgname = self.kx.args.config_file.clone();
         let text = std::fs::read_to_string(&cfgname).map_err(|e| format!("Unable to open config file {cfgname}: {e}"))?;
-        let dir = std::path::Path::new(&cfgname)
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_default();
-        let cfg = mkl_config::Config::parse(&text, &mut |f| {
-            std::fs::read_to_string(dir.join(f)).map_err(|e| format!("Include file '{f}' does not exist ({e})"))
-        })?;
+        let cfg = crate::configfile::parse_with_includes(&text, &cfgname)?;
         if !cfg.has_section("input_shaper") {
             return Ok(());
         }

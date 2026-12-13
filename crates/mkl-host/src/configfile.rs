@@ -11,6 +11,125 @@ use crate::printer::{PResult, Printer};
 
 const AUTOSAVE_HEADER: &str = "\n#*# <---------------------- SAVE_CONFIG ---------------------->\n#*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.\n#*#\n";
 
+// ---- reading printer.cfg with its includes (configfile._resolve_include(), as of v0.14)
+
+/// os.path.join(a, b) for '/' paths.
+fn path_join(a: &str, b: &str) -> String {
+    if b.starts_with('/') || a.is_empty() {
+        b.to_string()
+    } else if a.ends_with('/') {
+        format!("{a}{b}")
+    } else {
+        format!("{a}/{b}")
+    }
+}
+
+/// os.path.split()'s head and tail (the head without its trailing '/', unless it is all '/').
+fn path_split(p: &str) -> (&str, &str) {
+    match p.rfind('/') {
+        None => ("", p),
+        Some(i) => {
+            let head = &p[..i + 1];
+            let trimmed = head.trim_end_matches('/');
+            (if trimmed.is_empty() { head } else { trimmed }, &p[i + 1..])
+        }
+    }
+}
+
+/// os.path.abspath(): absolute and normalised (".." and "." folded), links left as they are.
+pub fn abspath(p: &str) -> String {
+    let full = if p.starts_with('/') {
+        p.to_string()
+    } else {
+        let cwd = std::env::current_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        path_join(&cwd, p)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for c in full.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(c),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// glob.glob() (not recursive): the matches of a pattern, in directory order. A wildcard
+/// matches no name starting with '.' unless its own pattern starts with one.
+pub fn glob(pattern: &str) -> Vec<String> {
+    let exists = |p: &str| std::fs::symlink_metadata(if p.is_empty() { "." } else { p }).is_ok();
+    if !mkl_config::has_magic(pattern) {
+        return if exists(pattern) {
+            vec![pattern.to_string()]
+        } else {
+            Vec::new()
+        };
+    }
+    let (dirname, basename) = path_split(pattern);
+    let dirs = if dirname.is_empty() {
+        vec![String::new()]
+    } else if dirname != pattern && mkl_config::has_magic(dirname) {
+        glob(dirname)
+    } else {
+        vec![dirname.to_string()]
+    };
+    let mut out = Vec::new();
+    for d in dirs {
+        if mkl_config::has_magic(basename) {
+            let Ok(rd) = std::fs::read_dir(if d.is_empty() { "." } else { d.as_str() }) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') && !basename.starts_with('.') {
+                    continue;
+                }
+                if mkl_config::fnmatch(&name, basename) {
+                    out.push(path_join(&d, &name));
+                }
+            }
+        } else {
+            let p = path_join(&d, basename);
+            if (basename.is_empty() && std::path::Path::new(&d).is_dir()) || (!basename.is_empty() && exists(&p)) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// configfile._resolve_include(): SPEC from FROM's folder; a pattern's matches sorted, no
+/// match fine for a pattern only.
+pub fn resolve_include(from: &str, spec: &str) -> Result<Vec<mkl_config::IncludedFile>, String> {
+    let (dirname, _) = path_split(from);
+    let include_glob = path_join(dirname, spec.trim());
+    let mut names = glob(&include_glob);
+    if names.is_empty() && !mkl_config::has_magic(&include_glob) {
+        return Err(format!("Include file '{include_glob}' does not exist"));
+    }
+    names.sort();
+    let mut out = Vec::new();
+    for name in names {
+        let text = std::fs::read_to_string(&name).map_err(|e| format!("Unable to open config file {name}: {e}"))?;
+        out.push(mkl_config::IncludedFile {
+            key: abspath(&name),
+            name,
+            text,
+        });
+    }
+    Ok(out)
+}
+
+/// printer.cfg's text parsed with its includes, as Klippy reads it.
+pub fn parse_with_includes(text: &str, path: &str) -> Result<mkl_config::Config, String> {
+    mkl_config::Config::parse_file(text, path, &mut resolve_include)
+}
+
 /// An ordered INI (RawConfigParser's sections and options, keys lower-case).
 type Ini = Vec<(String, Vec<(String, String)>)>;
 
@@ -198,14 +317,8 @@ impl Printer {
         let autosave = lines.join("\n");
         let regular = strip_duplicates(&regular, &ini);
         // _disallow_include_conflicts(): an included file may not set what the block sets
-        let dir = std::path::Path::new(&cfgname)
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_default();
-        let inc = mkl_config::Config::parse(&regular, &mut |f| {
-            std::fs::read_to_string(dir.join(f)).map_err(|e| format!("Include file '{f}' does not exist ({e})"))
-        })
-        .map_err(|_| "Unable to parse existing config on SAVE_CONFIG".to_string())?;
+        let inc =
+            parse_with_includes(&regular, &cfgname).map_err(|_| "Unable to parse existing config on SAVE_CONFIG".to_string())?;
         for (sec, opts) in &ini {
             if let Some(s) = inc.sections.iter().find(|s| s.name == *sec) {
                 for (k, _) in opts {
@@ -279,5 +392,47 @@ mod tests {
         assert_eq!(s, "[bed_mesh default]\nversion = 1\npoints = \n\t0.1, 0.2\n\t0.3, 0.4");
         let dup = strip_duplicates("[bed_mesh default]\nversion: 1\nother: 2\n", &ini);
         assert_eq!(dup, "[bed_mesh default]\n#version: 1\nother: 2\n");
+    }
+
+    #[test]
+    fn glob_patterns() {
+        use mkl_config::fnmatch;
+        assert!(fnmatch("a.cfg", "*.cfg") && fnmatch("ab.cfg", "a?.cfg") && fnmatch("b.cfg", "[a-c].cfg"));
+        assert!(!fnmatch("d.cfg", "[a-c].cfg") && fnmatch("d.cfg", "[!a-c].cfg") && fnmatch("[x", "[x"));
+        assert!(!fnmatch("a.cfg.bak", "*.cfg"));
+    }
+
+    /// Includes as Klipper v0.14 resolves them: from the including file's folder, patterns
+    /// sorted, an empty pattern fine, a missing file and a loop refused.
+    #[test]
+    fn includes_as_klipper() {
+        let root = std::env::temp_dir().join(format!("mkl-include-test-{}", std::process::id()));
+        let d = root.to_string_lossy().into_owned();
+        let _ = std::fs::remove_dir_all(&root);
+        for sub in ["sub", "extra"] {
+            std::fs::create_dir_all(root.join(sub)).unwrap();
+        }
+        let w = |f: &str, t: &str| std::fs::write(root.join(f), t).unwrap();
+        w("sub/b.cfg", "[fan]\npin: PB\n");
+        w("sub/a.cfg", "[fan]\npin: PA\n[include ../extra/x.cfg]\n");
+        w("sub/.hidden.cfg", "[fan]\npin: HIDDEN\n");
+        w("extra/x.cfg", "[x]\nv: 1\n");
+        w("loop.cfg", "[include loop.cfg]\n");
+        let main = format!("{d}/printer.cfg");
+        let cfg = parse_with_includes("[printer]\nk: 1\n[include sub/*.cfg]\n[include none/*.cfg]\n", &main).unwrap();
+        // a.cfg, then b.cfg (sorted): b's pin wins; a's include from sub's folder
+        assert_eq!(cfg.get("fan", "pin"), Some("PB"));
+        assert_eq!(cfg.get("x", "v"), Some("1"));
+        assert_eq!(
+            parse_with_includes("[include missing.cfg]\n", &main).unwrap_err(),
+            format!("Include file '{d}/missing.cfg' does not exist")
+        );
+        assert_eq!(
+            parse_with_includes("[include loop.cfg]\n", &main).unwrap_err(),
+            format!("Recursive include of config file '{d}/loop.cfg'")
+        );
+        // the same file twice, not inside itself, is fine
+        assert!(parse_with_includes("[include extra/x.cfg]\n[include extra/x.cfg]\n", &main).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

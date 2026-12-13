@@ -41,6 +41,68 @@ pub struct Config {
     access: RefCell<Vec<((String, String), Typed)>>,
 }
 
+/// A file an `[include]` brought in: its name as Klipper reports it, the key that tells two
+/// names of the same file apart (its absolute path), and its text.
+pub struct IncludedFile {
+    pub name: String,
+    pub key: String,
+    pub text: String,
+}
+
+/// Resolves `[include SPEC]` met in the file FROM: (from, spec) -> the files, in order.
+pub type IncludeFn<'a> = dyn FnMut(&str, &str) -> Result<Vec<IncludedFile>, String> + 'a;
+
+/// glob.has_magic()
+pub fn has_magic(s: &str) -> bool {
+    s.contains(['*', '?', '['])
+}
+
+/// fnmatch.fnmatchcase(): `*`, `?`, `[seq]` and `[!seq]` (a `[` without its `]` is itself).
+pub fn fnmatch(name: &str, pat: &str) -> bool {
+    let n: Vec<char> = name.chars().collect();
+    let p: Vec<char> = pat.chars().collect();
+    fn class(p: &[char], i: usize) -> Option<(usize, bool, Vec<(char, char)>)> {
+        // p[i] == '['; returns (index after ']', negated, ranges)
+        let mut j = i + 1;
+        let neg = j < p.len() && p[j] == '!';
+        if neg {
+            j += 1;
+        }
+        let start = j;
+        let mut ranges = Vec::new();
+        while j < p.len() && (p[j] != ']' || j == start) {
+            if j + 2 < p.len() && p[j + 1] == '-' && p[j + 2] != ']' {
+                ranges.push((p[j], p[j + 2]));
+                j += 3;
+            } else {
+                ranges.push((p[j], p[j]));
+                j += 1;
+            }
+        }
+        if j >= p.len() {
+            return None;
+        }
+        Some((j + 1, neg, ranges))
+    }
+    fn go(n: &[char], p: &[char]) -> bool {
+        if p.is_empty() {
+            return n.is_empty();
+        }
+        match p[0] {
+            '*' => (0..=n.len()).any(|k| go(&n[k..], &p[1..])),
+            '?' => !n.is_empty() && go(&n[1..], &p[1..]),
+            '[' => match class(p, 0) {
+                Some((end, neg, ranges)) => {
+                    !n.is_empty() && (ranges.iter().any(|&(a, b)| a <= n[0] && n[0] <= b) != neg) && go(&n[1..], &p[end..])
+                }
+                None => !n.is_empty() && n[0] == '[' && go(&n[1..], &p[1..]),
+            },
+            c => !n.is_empty() && n[0] == c && go(&n[1..], &p[1..]),
+        }
+    }
+    go(&n, &p)
+}
+
 fn strip_comment(line: &str) -> &str {
     // configfile._parse_config(): everything from the first '#' goes, wherever it is; then
     // configparser's inline comments: ';' after whitespace, or at the line's start
@@ -58,8 +120,23 @@ fn strip_comment(line: &str) -> &str {
 }
 
 impl Config {
-    /// Parses `text`; `include(path)` returns the text of an [include] file.
+    /// Parses `text`; `include(path)` returns the text of an [include] file (one file, the
+    /// path as written).
     pub fn parse(text: &str, include: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Self, String> {
+        Self::parse_file(text, "", &mut |_, spec: &str| {
+            Ok(alloc::vec![IncludedFile {
+                name: spec.to_owned(),
+                key: spec.to_owned(),
+                text: include(spec)?,
+            }])
+        })
+    }
+
+    /// Parses `text`, the file `filename`, as configfile._parse_config() does: `include(from,
+    /// spec)` resolves an `[include spec]` met in the file `from` (Klipper: the pattern taken
+    /// from that file's folder, its matches sorted, an error for a missing file that isn't a
+    /// pattern) and returns the files, each parsed where the include stands.
+    pub fn parse_file(text: &str, filename: &str, include: &mut IncludeFn) -> Result<Self, String> {
         let mut cfg = Config::default();
         // the SAVE_CONFIG block: "#*# " lines at the end
         let mut main = String::new();
@@ -84,9 +161,10 @@ impl Config {
             main.push_str(line);
             main.push('\n');
         }
-        cfg.parse_into(&main, include, 0)?;
+        let mut visited = Vec::new();
+        cfg.parse_into(&main, filename, filename, include, &mut visited)?;
         if !auto.is_empty() {
-            cfg.parse_into(&auto, include, 0)?;
+            cfg.parse_into(&auto, filename, filename, include, &mut visited)?;
         }
         Ok(cfg)
     }
@@ -105,12 +183,15 @@ impl Config {
     fn parse_into(
         &mut self,
         text: &str,
-        include: &mut dyn FnMut(&str) -> Result<String, String>,
-        depth: u32,
+        filename: &str,
+        key: &str,
+        include: &mut IncludeFn,
+        visited: &mut Vec<String>,
     ) -> Result<(), String> {
-        if depth > 10 {
-            return Err("Recursive include".to_owned());
+        if visited.iter().any(|v| v == key) {
+            return Err(format!("Recursive include of config file '{filename}'"));
         }
+        visited.push(key.to_owned());
         let mut section: Option<String> = None;
         let mut last_key: Option<String> = None;
         // blank lines inside a multi-line value belong to it if the value goes on after them
@@ -144,9 +225,10 @@ impl Config {
             let t = line.trim();
             if t.starts_with('[') {
                 let name = t.trim_start_matches('[').trim_end_matches(']').trim().to_owned();
-                if let Some(path) = name.strip_prefix("include ") {
-                    let inc = include(path.trim())?;
-                    self.parse_into(&inc, include, depth + 1)?;
+                if let Some(spec) = name.strip_prefix("include ") {
+                    for f in include(filename, spec.trim())? {
+                        self.parse_into(&f.text, &f.name, &f.key, include, visited)?;
+                    }
                     section = None;
                     last_key = None;
                     continue;
@@ -170,6 +252,7 @@ impl Config {
             }
             last_key = Some(key);
         }
+        visited.retain(|v| v != key);
         Ok(())
     }
 

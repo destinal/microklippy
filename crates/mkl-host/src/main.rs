@@ -245,14 +245,7 @@ fn main() {
 
 fn read_config(path: &str) -> Result<(Config, String), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("Unable to open config file {path}: {e}"))?;
-    let dir = std::path::Path::new(path)
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
-    let cfg = Config::parse(&text, &mut |inc| {
-        let p = dir.join(inc);
-        std::fs::read_to_string(&p).map_err(|e| format!("Include file '{}' does not exist ({e})", p.display()))
-    })?;
+    let cfg = configfile::parse_with_includes(&text, path)?;
     Ok((cfg, text))
 }
 
@@ -298,6 +291,9 @@ fn run_once(args: &Args, start_reason: &str) -> ExitReason {
     p.set_state(State::Startup, &m);
     let desktop = !args.commands.is_empty() || args.file.is_some() || args.use_stdin;
     if let Some(e) = cfg_err {
+        // the commands Klippy has before it reads its configuration (RESTART among them), so
+        // that a fixed printer.cfg can be reloaded
+        let _ = p.register_base_commands();
         p.config_error_state(&e);
         return finish(p, None, mtx, api, desktop);
     }

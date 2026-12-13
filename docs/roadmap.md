@@ -56,8 +56,6 @@ of docs/architecture/modules.md.
 
 Gaps found so far on the mainline profile (compatibility.md lists the rest):
 
-- `[include]` with wildcards, and paths taken from the including file's
-  folder.
 - The input-shaper fit on v0.14's (modules.md 3.6), and the shapers
   themselves: v0.14 redefined ei, 2hump_ei and 3hump_ei (and generalised
   mzv), so a mainline printer with one of those shapers steps a little
