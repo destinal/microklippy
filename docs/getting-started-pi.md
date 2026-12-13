@@ -99,8 +99,8 @@ commands.
 - displays and LEDs: `[display]`, `[neopixel]`, `[led]`; `[servo]`,
   `[controller_fan]`;
 - `[firmware_retraction]`, `[skew_correction]`;
-- `temperature_mcu` on chips other than STM32 and GD32F303 (the RP2040, SAMD,
-  LPC176x, AVR ...): it starts, but the temperature it reads is wrong;
+- `temperature_mcu` on chips Klipper has no figures for either (LPC176x,
+  AVR ...): microklippy refuses it as Klipper does;
 - add-ons written in Python that you copied into Klipper's `klippy/extras`
   folder (KAMP's Python parts, Shake&Tune, and the like): microklippy can't
   load Python modules. Add-ons made only of macros may work.

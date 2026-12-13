@@ -49,6 +49,9 @@ pub enum SensorKind {
         slope: f64,
         base: f64,
         mcu: usize,
+        /// sensor_temperature1/sensor_adc1 and, optionally, sensor_temperature2/sensor_adc2:
+        /// the user's own calibration points, which replace the chip's figures
+        points: Option<((f64, f64), Option<(f64, f64)>)>,
     },
     /// temperature_host: the host computer's own sensor, a file read each second (no ADC)
     Host {
@@ -308,12 +311,19 @@ impl Printer {
             return Ok(());
         }
         let (kind, pin) = if sensor_type == "temperature_mcu" {
-            let mcu_name = self.cfg.get("".trim(), "").map(|s| s.to_string());
-            let _ = mcu_name;
             let mcu = self.cfg.get(sec, "sensor_mcu").unwrap_or("mcu").to_string();
-            for k in ["sensor_temperature1", "sensor_adc1", "sensor_temperature2", "sensor_adc2"] {
-                let _ = self.cfg.get(sec, k);
-            }
+            let cfg_adc = |k: &str| crate::bed_mesh::cfg_float(&self.cfg, sec, k, None, Some(0.), Some(1.), None);
+            let points = match self.cfg.get_opt_f64(sec, "sensor_temperature1")? {
+                None => None,
+                Some(temp1) => {
+                    let adc1 = cfg_adc("sensor_adc1")?;
+                    let second = match self.cfg.get_opt_f64(sec, "sensor_temperature2")? {
+                        None => None,
+                        Some(temp2) => Some((temp2, cfg_adc("sensor_adc2")?)),
+                    };
+                    Some(((temp1, adc1), second))
+                }
+            };
             let m = self.mcu_of(&mcu)?;
             // the calibration follows the MCU's type, known once it has been identified
             (
@@ -321,6 +331,7 @@ impl Printer {
                     slope: 1.,
                     base: 0.,
                     mcu: m,
+                    points,
                 },
                 format!("{mcu}:ADC_TEMPERATURE"),
             )
@@ -356,10 +367,79 @@ impl Printer {
         Ok(m.int("val") as f64)
     }
 
-    /// temperature_mcu's _mcu_identify(): the slope and base for the MCU's type, then the ADC's limits.
+    /// temperature_mcu's read32(): a 32-bit word (debug_read order=2).
+    fn mcu_read32(&mut self, mcu: usize, addr: u32) -> PResult<u32> {
+        let data = self.mcus[mcu]
+            .dict
+            .encode_text(&format!("debug_read order=2 addr={addr}"))
+            .map_err(|e| e.to_string())?;
+        let m = self.query(mcu, data, "debug_result", None, crate::msgs::Queue::Default, 0, 0)?;
+        Ok(m.int("val") as u32)
+    }
+
+    /// Klipper v0.14's handle_mcu_identify() table: the slope and base for the MCU's type, or
+    /// its refusal. Besides, Kalico's figures for the GD32 chips (which only Kalico's and the
+    /// vendors' builds name as such: mainline Klipper builds a GD32F303 as an STM32F103).
+    fn mcu_temp_figures_v014(&mut self, mcu: usize, mcu_type: &str) -> PResult<(f64, f64)> {
+        let t = mcu_type;
+        let calc_base = |slope: f64, temp: f64, adc: f64| temp - adc * slope;
+        let fixed = |slope: f64, temp: f64, volts: f64| (slope, calc_base(slope, temp, volts / 3.3));
+        if t.starts_with("rp2") {
+            return Ok(fixed(3.3 / -0.001721, 27., 0.706));
+        } else if t.starts_with("sam3") {
+            return Ok(fixed(3.3 / 0.002650, 27., 0.8));
+        } else if t.starts_with("sam4") {
+            return Ok(fixed(3.3 / 0.004700, 27., 1.44));
+        } else if t.starts_with("same70") {
+            return Ok(fixed(3.3 / 0.002330, 25., 0.72));
+        } else if t.starts_with("samd21") || t.starts_with("samd51") || t.starts_with("same5") {
+            // config_samd21 / config_samd51: the chip's factory calibration row
+            let addr = if t.starts_with("samd21") { 0x00806030 } else { 0x00800100 };
+            let cal1 = self.mcu_read32(mcu, addr)?;
+            let cal2 = self.mcu_read32(mcu, addr + 4)?;
+            let get1v = |val: u32| {
+                let val = if val & 0x80 != 0 { 0x100 - val } else { val };
+                1. - val as f64 / 1000.
+            };
+            let room_temp = (cal1 & 0xff) as f64 + ((cal1 >> 8) & 0xf) as f64 / 10.;
+            let hot_temp = ((cal1 >> 12) & 0xff) as f64 + ((cal1 >> 20) & 0xf) as f64 / 10.;
+            let room_1v = get1v((cal1 >> 24) & 0xff);
+            let hot_1v = get1v(cal2 & 0xff);
+            let room_adc = ((cal2 >> 8) & 0xfff) as f64 * room_1v / (3.3 * 4095.);
+            let hot_adc = ((cal2 >> 20) & 0xfff) as f64 * hot_1v / (3.3 * 4095.);
+            let slope = (hot_temp - room_temp) / (hot_adc - room_adc);
+            return Ok((slope, calc_base(slope, room_temp, room_adc)));
+        } else if t.starts_with("stm32f1") {
+            return Ok(fixed(3.3 / -0.004300, 25., 1.43));
+        } else if t.starts_with("stm32f2") {
+            return Ok(fixed(3.3 / 0.002500, 25., 0.76));
+        } else if t.starts_with("stm32f070") {
+            // config_stm32f070: the f1 slope, the 30 C word as the base
+            let slope = 3.3 / -0.004300;
+            let r1 = self.mcu_read16(mcu, 0x1FFFF7B8)? / 4095.;
+            return Ok((slope, calc_base(slope, 30., r1)));
+        } else if let Some((a1, a2, t2, scale)) = stm32_cal(t) {
+            // config_stm32f4 / f0x2 / g0 / h723 / h7: the chip's factory calibration words
+            let r1 = self.mcu_read16(mcu, a1)? * scale;
+            let r2 = self.mcu_read16(mcu, a2)? * scale;
+            let slope = (t2 - 30.) / (r2 - r1);
+            return Ok((slope, calc_base(slope, 30., r1)));
+        } else if t.starts_with("gd32e230x8") {
+            // Kalico
+            return Ok(fixed(3.3 / -0.004300, 25., 1.45));
+        } else if t.starts_with("gd32f303xe") || t.starts_with("gd32f303xb") {
+            // Kalico
+            return Ok(fixed(3.3 / -0.004100, 25., 1.45));
+        }
+        Err(format!("MCU temperature not supported on {t}"))
+    }
+
+    /// temperature_mcu's handle_mcu_identify(): the slope and base for the MCU's type (Klipper
+    /// v0.14's table; Creality's on the Creality profiles), the user's own points, then the
+    /// ADC's limits.
     pub fn mcu_sensors_identified(&mut self) -> PResult<()> {
         for i in 0..self.obj.sensors.len() {
-            let SensorKind::Mcu { mcu, .. } = self.obj.sensors[i].kind else {
+            let SensorKind::Mcu { mcu, points, .. } = self.obj.sensors[i].kind else {
                 continue;
             };
             let d = self.mcus[mcu].dict.clone();
@@ -370,7 +450,9 @@ impl Printer {
                 .unwrap_or_default();
             let adc_max = d.constant_f64("ADC_MAX").unwrap_or(4095.);
             let calc_base = |slope: f64, temp: f64, adc: f64| temp - adc * slope;
-            let (slope, base) = if mcu_type.starts_with("gd32f303xe") && self.profile.creality {
+            let (slope, base) = if !self.profile.creality {
+                self.mcu_temp_figures_v014(mcu, &mcu_type)?
+            } else if mcu_type.starts_with("gd32f303xe") {
                 let s = 3.3 / -0.004100;
                 (s, calc_base(s, 25., 1.45 / 3.3))
             } else if mcu_type.starts_with("stm32f2") {
@@ -399,7 +481,24 @@ impl Printer {
                 (s, calc_base(s, 25., 1.43 / 3.3))
             };
             let _ = adc_max;
-            self.obj.sensors[i].kind = SensorKind::Mcu { slope, base, mcu };
+            crate::klog!(
+                "mcu_temperature '{}' nominal base={base:.6} slope={slope:.6}",
+                self.mcus[mcu].name
+            );
+            // Setup manual base/slope override
+            let (mut slope, mut base) = (slope, base);
+            if let Some(((temp1, adc1), second)) = points {
+                if let Some((temp2, adc2)) = second {
+                    slope = (temp2 - temp1) / (adc2 - adc1);
+                }
+                base = temp1 - adc1 * slope;
+            }
+            self.obj.sensors[i].kind = SensorKind::Mcu {
+                slope,
+                base,
+                mcu,
+                points,
+            };
             let (min_t, max_t, adc) = (
                 self.obj.sensors[i].min_temp,
                 self.obj.sensors[i].max_temp,

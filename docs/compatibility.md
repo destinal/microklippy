@@ -31,7 +31,7 @@ otherwise run. It was checked against the code on 2026-12-12.
 | K1, K1 SE on 1.3.x | The same configuration sections and the same probe (prtouch version 1) as the K1C. |
 | CR-10 SE, the Nebula Pad kit for the Ender-3 V3 SE (firmware 1.1.0.x) | The same firmware line and the same Creality modules as the KE. Less certain than the rows above: their `printer.cfg` files have never been loaded. |
 | Raspberry Pi 4 or 5, Pi Zero 2 W, BigTreeTech CB1, other 64-bit Linux boards | The same 64-bit ARM build as the tested Pi 3B. The Zero 2 W has the Pi 3's processor family but only 512 MB. |
-| Pi Zero 2 W + BigTreeTech SKR Pico | scribbler emulates this pair and Klipper printed on it, but microklippy hasn't run there. One known gap: `temperature_mcu` on the Pico's RP2040 reads wrong (see "Chip firmware"). |
+| Pi Zero 2 W + BigTreeTech SKR Pico | scribbler emulates this pair and Klipper printed on it; microklippy has only been checked on the SKR Pico for `temperature_mcu` (the same figures and reading as Klipper v0.14). |
 | Other printers on mainline Klipper, with a board on Klipper v0.12 to v0.14 firmware | Only if the printer is cartesian or CoreXY, has one stepper per axis and one extruder, and uses only the sections listed under "Config sections" below. microklippy refuses to start on anything else and names the section, so you'll know at once. |
 
 **Not supported yet:**
@@ -82,10 +82,14 @@ Known gaps:
 - **No hardware PWM.** A pin with `hardware_pwm: True` is refused.
 - **TMC drivers:** TMC2209 and TMC2208 over UART only, without
   `select_pins`. No SPI drivers (TMC2130, TMC2240, TMC2660, TMC5160).
-- **`temperature_mcu`** has the right figures for STM32 chips (F0, F1, F2,
-  F4, G0, G4, L4, H7), the GD32F303 and the Linux host. Any other chip
-  (RP2040, SAMD, LPC176x, AVR, ...) gets the STM32F1's figures, so its
-  reading will be wrong. Klipper has figures for most of these, or refuses.
+- **`temperature_mcu`** follows Klipper v0.14: the figures for the RP2040,
+  SAM3, SAM4, SAME70, SAMD21 and SAMD51 and the STM32 chips (F0, F1, F2, F4,
+  G0, G4, L4, H7, H723), and `sensor_temperature1`/`sensor_adc1` (and the
+  second point) to calibrate your own. A chip Klipper has no figures for
+  (LPC176x, AVR, the Linux host MCU, ...) stops the start with Klipper's
+  error, "MCU temperature not supported on" and the chip. Besides, the GD32 chips
+  that Kalico's builds name as such get Kalico's figures. On the Creality
+  profiles the figures stay Creality's.
 - **At most 8 boards** per printer.
 
 ## Config sections and G-code commands
@@ -107,7 +111,7 @@ Klipper refuses to start. A misspelt option is therefore not an error.
 | steppers and drivers | `[stepper_x]`, `[stepper_y]`, `[stepper_z]`, `[extruder]` (one), `[tmc2209]`, `[tmc2208]` | TMC: no `select_pins` | `[stepper_z1]` and other extra steppers, `[extruder1]`, `[extruder_stepper]`, `[manual_stepper]`, SPI TMC drivers |
 | homing | `[safe_z_home]` (mainline v0.14, all its options), `[homing_override]`, `[force_move]`, sensorless homing (`tmc2209_stepper_x:virtual_endstop`) | | `[endstop_phase]` |
 | probing and levelling | `[probe]`, `[bltouch]` (CR-Touch too), `[bed_mesh]` with stored profiles, adaptive meshes and the zero reference (mainline v0.14) | | `[z_tilt]`, `[quad_gantry_level]`, `[screws_tilt_adjust]`, `[bed_screws]`, `[axis_twist_compensation]`, `[skew_correction]`, eddy-current probes, `[smart_effector]` |
-| heaters and sensors | `[heater_bed]`, the extruder's heater, PID and bang-bang (`watermark`) control, `[verify_heater]`, `[temperature_sensor]` with Klipper's common thermistors, `temperature_mcu` and `temperature_host` | `temperature_mcu` outside STM32 and GD32F303 (above) | `[heater_generic]`, `[thermistor]` with your own coefficients, `[adc_temperature]`, PT100/PT1000, MAX31865 and thermocouple boards, other sensor chips, Kalico's MPC control |
+| heaters and sensors | `[heater_bed]`, the extruder's heater, PID and bang-bang (`watermark`) control, `[verify_heater]`, `[temperature_sensor]` with Klipper's common thermistors, `temperature_mcu` and `temperature_host` | | `[heater_generic]`, `[thermistor]` with your own coefficients, `[adc_temperature]`, PT100/PT1000, MAX31865 and thermocouple boards, other sensor chips, Kalico's MPC control |
 | fans and pins | `[fan]`, `[heater_fan]`, `[fan_generic]`, `[output_pin]`, `[multi_pin]`, `[static_digital_output]`, `[temperature_fan]` | no `hardware_pwm`; `tachometer_pin` is accepted but no speed is reported; `[output_pin]`: no `static_value`; `[temperature_fan]`: `watermark` control only | `[controller_fan]`, `[servo]`, `[led]`, `[neopixel]`, `[dotstar]`, `[display]`, `[display_template]` |
 | motion and input shaping | `[input_shaper]` (zv, mzv, zvd, ei, 2hump_ei, 3hump_ei; per axis, with damping), pressure advance, `[gcode_arcs]`, `[adxl345]` (hardware or software SPI), `[resonance_tester]` | `SHAPER_CALIBRATE` uses Klipper v0.11's fit (see "Differences from mainline Klipper") | `[firmware_retraction]`, accelerometers other than the ADXL345 |
 | printing | `[virtual_sdcard]`, `[pause_resume]`, `[display_status]`, `[exclude_object]`, `[idle_timeout]`, `[filament_switch_sensor]` | | `[filament_motion_sensor]`, `[sdcard_loop]` |
