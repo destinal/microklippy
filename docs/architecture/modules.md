@@ -594,6 +594,11 @@ profile switches in the module they change (3.2). Done that way so far:
 - the toolhead: v0.14's look-ahead (its junction, its flush after 0.150 s
   of moves and its forward pass), `minimum_cruise_ratio` and `extra_axes`;
   the Creality profiles keep v0.11's look-ahead and `max_accel_to_decel`;
+- `input_shaper`'s shapers (`shaper_defs`): v0.14's ei, 2hump_ei and
+  3hump_ei, mzv with n pulses (the `name(args)` form), each shaper's largest
+  damping ratio, up to ten pulses, and v0.14's `SET_INPUT_SHAPER` (each
+  axis checked and reported in turn); the Creality profiles keep v0.11's
+  definitions and `SET_INPUT_SHAPER`. Not yet: v0.14's Z shaper;
 - `query_endstops` (the same module in v0.11 and v0.14): v0.14 names each
   endstop after its stepper section (`stepper_x`), v0.11 (the Creality
   profiles) by the axis (`x`).

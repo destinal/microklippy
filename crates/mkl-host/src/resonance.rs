@@ -228,7 +228,7 @@ impl Printer {
         self.register_command(
             "UPDATE_INPUT_SHAPER",
             |p, _| {
-                p.update_input_shaping();
+                let _ = p.update_input_shaping();
                 Ok(())
             },
             false,
@@ -257,7 +257,7 @@ impl Printer {
             return;
         }
         self.accel.shaping_disabled = false;
-        self.update_input_shaping();
+        let _ = self.update_input_shaping();
     }
 
     /// Creality's SHAPER_CALIBRATE end on a printer without [input_shaper]: the section is

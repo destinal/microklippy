@@ -31,7 +31,7 @@ pub const INPUT_SHAPERS: [(&str, f64); 6] = [
 pub const AUTOTUNE_SHAPERS: [&str; 5] = ["zv", "mzv", "ei", "2hump_ei", "3hump_ei"];
 
 pub fn shaper_pulses(name: &str, freq: f64, damping_ratio: f64) -> Option<(Vec<f64>, Vec<f64>)> {
-    mkl_motion::itersolve::shaper(name, freq, damping_ratio)
+    mkl_motion::shaper_defs::v011::shaper(name, freq, damping_ratio)
 }
 
 // ---------------------------------------------------------------------

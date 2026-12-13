@@ -1490,7 +1490,84 @@ fn cmd_set_pressure_advance(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     Ok(())
 }
 
+/// Klipper v0.14's SET_INPUT_SHAPER (the mainline profile): each axis's parameters checked
+/// and kept in turn (an error on Y leaves X's new ones kept, not applied), the shaper type
+/// lower-cased, the damping ratio up to the shaper's largest; each axis reported on its own.
+fn cmd_set_input_shaper_v014(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    use mkl_motion::shaper_defs::v014;
+    if p.shapers.is_none() {
+        return Ok(());
+    }
+    if !g.params.is_empty() {
+        for (i, a) in ["X", "Y"].iter().enumerate() {
+            let cur = p.shapers.as_ref().map(|s| s[i].clone()).unwrap_or_default();
+            let kind = g
+                .get_raw("SHAPER_TYPE")
+                .or_else(|| g.get_raw(&format!("SHAPER_TYPE_{a}")))
+                .unwrap_or(&cur.kind)
+                .to_string();
+            let Some(scfg) = v014::get_shaper_cfg(&kind.to_lowercase()) else {
+                return Err(format!("Unsupported shaper type: {kind}"));
+            };
+            let damping_ratio = g.get_float_lim(
+                p,
+                &format!("DAMPING_RATIO_{a}"),
+                Some(cur.damping_ratio),
+                Some(0.),
+                None,
+                None,
+                None,
+            )?;
+            if damping_ratio > scfg.max_damping_ratio {
+                return Err(format!(
+                    "Too high value of damping_ratio={damping_ratio:.3} for shaper {kind} on axis {a}"
+                ));
+            }
+            let freq = g.get_float_lim(p, &format!("SHAPER_FREQ_{a}"), Some(cur.freq), Some(0.), None, None, None)?;
+            // get_shaper(): checked only while the axis was shaped, with the old frequency or damping
+            // ratio in place of a zero
+            if cur.freq != 0. {
+                let f = if freq != 0. { freq } else { cur.freq };
+                let dr = if damping_ratio != 0. {
+                    damping_ratio
+                } else {
+                    cur.damping_ratio
+                };
+                if let Err(e) = v014::init_shaper(&kind.to_lowercase(), f, dr) {
+                    return Err(format!("Failed to initialize shaper: {e}"));
+                }
+            }
+            if let Some(sh) = p.shapers.as_mut() {
+                sh[i] = crate::printer::ShaperAxis {
+                    kind: kind.to_lowercase(),
+                    freq,
+                    damping_ratio,
+                };
+            }
+        }
+        let failed = p.update_input_shaping();
+        if !failed.is_empty() {
+            return Err(format!(
+                "Failed to configure shaper(s) {} with given parameters",
+                failed.join(", ")
+            ));
+        }
+    }
+    let sh = p.shapers.clone().unwrap_or_default();
+    for (s, a) in sh.iter().zip(["x", "y"]) {
+        let msg = format!(
+            "shaper_type_{a}:{} shaper_freq_{a}:{:.3} damping_ratio_{a}:{:.6}",
+            s.kind, s.freq, s.damping_ratio
+        );
+        p.respond_info(&msg, true);
+    }
+    Ok(())
+}
+
 pub(crate) fn cmd_set_input_shaper(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
+    if !p.profile.creality {
+        return cmd_set_input_shaper_v014(p, g);
+    }
     let Some(mut sh) = p.shapers.clone() else { return Ok(()) };
     if !g.params.is_empty() {
         for (i, a) in ["X", "Y"].iter().enumerate() {
@@ -1509,14 +1586,14 @@ pub(crate) fn cmd_set_input_shaper(p: &mut Printer, g: &mut GCmd) -> PResult<()>
                 .or_else(|| g.get_raw(&format!("SHAPER_TYPE_{a}")))
                 .map(|s| s.to_lowercase());
             if let Some(k) = kind {
-                if mkl_motion::itersolve::shaper(&k, 50.0, 0.1).is_none() {
+                if mkl_motion::shaper_defs::v011::shaper(&k, 50.0, 0.1).is_none() {
                     return Err(format!("Unsupported shaper type: {k}"));
                 }
                 sh[i].kind = k;
             }
         }
         p.shapers = Some(sh.clone());
-        p.update_input_shaping();
+        let _ = p.update_input_shaping();
     }
     let msg = sh
         .iter()

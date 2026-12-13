@@ -251,7 +251,7 @@ pub struct ExtruderCfg {
 }
 
 /// input_shaper.InputShaperParams of one axis.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ShaperAxis {
     pub kind: String,
     pub freq: f64,
@@ -1296,6 +1296,9 @@ impl Printer {
 
     /// [input_shaper]: input_shaper.InputShaperParams for x and y.
     fn setup_input_shaper(&mut self) -> PResult<()> {
+        if !self.profile.creality {
+            return self.setup_input_shaper_v014();
+        }
         let sec = "input_shaper";
         let kind = self.cfg.get("input_shaper", "shaper_type").unwrap_or("mzv").to_lowercase();
         let mut axes = Vec::new();
@@ -1305,7 +1308,7 @@ impl Printer {
                 .get(sec, &format!("shaper_type_{a}"))
                 .map(|k| k.to_lowercase())
                 .unwrap_or(kind.clone());
-            if mkl_motion::itersolve::shaper(&kind, 50.0, 0.1).is_none() {
+            if mkl_motion::shaper_defs::v011::shaper(&kind, 50.0, 0.1).is_none() {
                 return Err(format!("Unsupported shaper type: {kind}"));
             }
             axes.push(ShaperAxis {
@@ -1316,6 +1319,72 @@ impl Printer {
         }
         self.shapers = Some([axes[0].clone(), axes[1].clone()]);
         Ok(())
+    }
+
+    /// Klipper v0.14's InputShaperParams (the mainline profile): the shaper type as written,
+    /// "name(args)" included, the damping ratio up to the shaper's largest, the shaper made
+    /// once to check it. A shaper the step generation cannot take (more than ten pulses) is
+    /// Klippy's "Failed to configure shaper(s)" at connect, a config error as this is.
+    fn setup_input_shaper_v014(&mut self) -> PResult<()> {
+        use mkl_motion::shaper_defs::v014;
+        let sec = "input_shaper";
+        let default = self.cfg.get(sec, "shaper_type").unwrap_or("mzv").to_string();
+        let mut axes = Vec::new();
+        let mut failed = Vec::new();
+        for a in ["x", "y"] {
+            let kind = self
+                .cfg
+                .get(sec, &format!("shaper_type_{a}"))
+                .map(str::to_string)
+                .unwrap_or(default.clone());
+            let Some(scfg) = v014::get_shaper_cfg(&kind) else {
+                return Err(format!("Unsupported shaper type: {kind}"));
+            };
+            let damping_ratio = crate::bed_mesh::cfg_float(
+                &self.cfg,
+                sec,
+                &format!("damping_ratio_{a}"),
+                Some(0.1),
+                Some(0.),
+                Some(scfg.max_damping_ratio),
+                None,
+            )?;
+            let freq = crate::bed_mesh::cfg_float(&self.cfg, sec, &format!("shaper_freq_{a}"), Some(0.), Some(0.), None, None)?;
+            if freq != 0. {
+                match v014::init_shaper(&kind, freq, damping_ratio) {
+                    Err(e) => return Err(format!("Failed to initialize shaper: {e}")),
+                    Ok(Some((am, t))) if mkl_motion::itersolve::Pulses::new(&am, &t).is_none() => {
+                        failed.push(format!("shaper_{a}"))
+                    }
+                    _ => {}
+                }
+            }
+            axes.push(ShaperAxis {
+                kind,
+                freq,
+                damping_ratio,
+            });
+        }
+        if !failed.is_empty() {
+            return Err(format!(
+                "Failed to configure shaper(s) {} with given parameters",
+                failed.join(", ")
+            ));
+        }
+        self.shapers = Some([axes[0].clone(), axes[1].clone()]);
+        Ok(())
+    }
+
+    /// A shaper's amplitudes and times: Klipper v0.14's definitions on the mainline profile,
+    /// v0.11's on the Creality profiles. None for an unknown type or one that fails to initialize.
+    pub fn shaper_defs(&self, kind: &str, freq: f64, damping_ratio: f64) -> Option<mkl_motion::shaper_defs::Shaper> {
+        if self.profile.creality {
+            mkl_motion::shaper_defs::v011::shaper(kind, freq, damping_ratio)
+        } else {
+            mkl_motion::shaper_defs::v014::init_shaper(kind, freq, damping_ratio)
+                .ok()
+                .flatten()
+        }
     }
 
     pub fn mcu_of(&self, chip: &str) -> PResult<usize> {
@@ -2233,7 +2302,8 @@ impl Printer {
             self.set_pressure_advance(pa, st);
         }
         if self.shapers.is_some() {
-            self.update_input_shaping();
+            // (a shaper the step generation cannot take was refused with the config)
+            let _ = self.update_input_shaping();
         }
     }
 
@@ -2250,19 +2320,25 @@ impl Printer {
         });
     }
 
-    /// input_shaper._update_input_shaping()
-    pub fn update_input_shaping(&mut self) {
+    /// input_shaper._update_input_shaping(): the axes whose shaper the step generation could
+    /// not take (they run unshaped), as Klippy names them (shaper_x).
+    pub fn update_input_shaping(&mut self) -> Vec<String> {
         self.flush_step_generation();
-        let Some(sh) = self.shapers.clone() else { return };
+        let Some(sh) = self.shapers.clone() else { return Vec::new() };
+        let mut failed = Vec::new();
         for (axis, a) in sh.iter().enumerate() {
             let pulses = if a.freq == 0. {
                 mkl_motion::itersolve::Pulses::default()
             } else {
-                let (am, t) = mkl_motion::itersolve::shaper(&a.kind, a.freq, a.damping_ratio).unwrap_or_default();
-                mkl_motion::itersolve::Pulses::new(&am, &t).unwrap_or_default()
+                let (am, t) = self.shaper_defs(&a.kind, a.freq, a.damping_ratio).unwrap_or_default();
+                mkl_motion::itersolve::Pulses::new(&am, &t).unwrap_or_else(|| {
+                    failed.push(format!("shaper_{}", ["x", "y"][axis]));
+                    Default::default()
+                })
             };
             self.motion(ToMotion::SetShaper { axis, pulses });
         }
+        failed
     }
 
     /// stepper._query_mcu_position() for every stepper (klippy:connect).

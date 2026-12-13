@@ -50,15 +50,20 @@ const TIME_TOL: f32 = 0.000_000_05;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Pulses {
     pub n: usize,
-    pub t: [f32; 5],
-    pub a: [f32; 5],
+    pub t: [f32; MAX_PULSES],
+    pub a: [f32; MAX_PULSES],
 }
 
+/// The most pulses a shaper may have (kin_shaper.c's struct shaper_pulses: 10 in Klipper v0.14,
+/// whose mzv can have more than v0.11's five).
+pub const MAX_PULSES: usize = 10;
+
 impl Pulses {
-    /// From a shaper's amplitudes and times as shaper_defs gives them (traditional order).
+    /// From a shaper's amplitudes and times as shaper_defs gives them (traditional order); None
+    /// (init_shaper() fails) for too many pulses, or times that do not increase.
     pub fn new(a: &[f64], t: &[f64]) -> Option<Pulses> {
         let n = a.len();
-        if n > 5 || t.len() != n {
+        if n > MAX_PULSES || t.len() != n || t.windows(2).any(|w| w[0] >= w[1]) {
             return None;
         }
         let mut p = Pulses::default();
@@ -66,8 +71,8 @@ impl Pulses {
             return Some(p);
         }
         let sum: f64 = a.iter().sum();
-        let mut pa = [0f64; 5];
-        let mut pt = [0f64; 5];
+        let mut pa = [0f64; MAX_PULSES];
+        let mut pt = [0f64; MAX_PULSES];
         for i in 0..n {
             pa[n - i - 1] = a[i] / sum;
             pt[n - i - 1] = -t[i];
@@ -688,56 +693,6 @@ impl Stepper {
     }
 }
 
-/// The input shapers of Klipper's klippy/extras/shaper_defs.py (Copyright (C) 2020-2021
-/// Dmitry Butyugin <dmbutyugin@google.com>, GPLv3): amplitudes and times for a type, a
-/// frequency and a damping ratio. None for an unknown type.
-pub fn shaper(kind: &str, freq: f64, damping_ratio: f64) -> Option<(alloc::vec::Vec<f64>, alloc::vec::Vec<f64>)> {
-    use alloc::vec;
-    use libm::{exp, pow, sqrt};
-    const SHAPER_VIBRATION_REDUCTION: f64 = 20.0;
-    const PI: f64 = core::f64::consts::PI;
-    let v_tol = 1.0 / SHAPER_VIBRATION_REDUCTION;
-    let df = sqrt(1.0 - damping_ratio * damping_ratio);
-    let k = exp(-damping_ratio * PI / df);
-    let t_d = 1.0 / (freq * df);
-    Some(match kind {
-        "zv" => (vec![1.0, k], vec![0.0, 0.5 * t_d]),
-        "zvd" => (vec![1.0, 2.0 * k, k * k], vec![0.0, 0.5 * t_d, t_d]),
-        "mzv" => {
-            let k = exp(-0.75 * damping_ratio * PI / df);
-            let a1 = 1.0 - 1.0 / sqrt(2.0);
-            let a2 = (sqrt(2.0) - 1.0) * k;
-            let a3 = a1 * k * k;
-            (vec![a1, a2, a3], vec![0.0, 0.375 * t_d, 0.75 * t_d])
-        }
-        "ei" => {
-            let a1 = 0.25 * (1.0 + v_tol);
-            let a2 = 0.5 * (1.0 - v_tol) * k;
-            let a3 = a1 * k * k;
-            (vec![a1, a2, a3], vec![0.0, 0.5 * t_d, t_d])
-        }
-        "2hump_ei" => {
-            let v2 = v_tol * v_tol;
-            let x = pow(v2 * (sqrt(1.0 - v2) + 1.0), 1.0 / 3.0);
-            let a1 = (3.0 * x * x + 2.0 * x + 3.0 * v2) / (16.0 * x);
-            let a2 = (0.5 - a1) * k;
-            let a3 = a2 * k;
-            let a4 = a1 * k * k * k;
-            (vec![a1, a2, a3, a4], vec![0.0, 0.5 * t_d, t_d, 1.5 * t_d])
-        }
-        "3hump_ei" => {
-            let k2 = k * k;
-            let a1 = 0.0625 * (1.0 + 3.0 * v_tol + 2.0 * sqrt(2.0 * (v_tol + 1.0) * v_tol));
-            let a2 = 0.25 * (1.0 - v_tol) * k;
-            let a3 = (0.5 * (1.0 + v_tol) - 2.0 * a1) * k2;
-            let a4 = a2 * k2;
-            let a5 = a1 * k2 * k2;
-            (vec![a1, a2, a3, a4, a5], vec![0.0, 0.5 * t_d, t_d, 1.5 * t_d, 2.0 * t_d])
-        }
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -817,7 +772,7 @@ mod tests {
         for kind in ["", "zv", "mzv", "ei", "2hump_ei", "3hump_ei"] {
             let mut st = Stepper::new(Kin::Axis(0), 40_000_000_000, 3200, map);
             if !kind.is_empty() {
-                let (a, t) = shaper(kind, 50.0, 0.1).unwrap();
+                let (a, t) = crate::shaper_defs::v011::shaper(kind, 50.0, 0.1).unwrap();
                 st.set_shaper(0, Pulses::new(&a, &t).unwrap());
                 // (Y's shaper does not touch X's stepper)
                 st.set_shaper(1, Pulses::new(&a, &t).unwrap());

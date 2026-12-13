@@ -9,6 +9,7 @@ extern crate alloc;
 
 pub mod itersolve;
 pub mod lookahead;
+pub mod shaper_defs;
 pub mod stepcompress;
 pub mod stepgen;
 pub mod steppersync;
