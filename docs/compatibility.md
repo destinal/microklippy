@@ -224,6 +224,11 @@ behave like Klipper v0.14. So far:
   ratio each takes, and its `SET_INPUT_SHAPER` replies and refusals. The
   Creality profiles keep v0.11's definitions (zv, mzv and zvd are the same
   in both). v0.14's Z shaper isn't there yet.
+- **TMC drivers** follow v0.14: the registers written and their order,
+  `stealthchop_threshold: 0` meaning stealthChop as in v0.14 (spreadCycle
+  when the option is left out), `coolstep_threshold`, the register changes
+  around a sensorless homing move, and stepping on both edges with newer
+  firmware. The Creality profiles keep v0.11's.
 - **The toolhead** follows v0.14: its look-ahead, `minimum_cruise_ratio`
   in `[printer]`, in its status and in `SET_VELOCITY_LIMIT`, and
   `extra_axes` in its status. The Creality profiles keep v0.11's look-ahead

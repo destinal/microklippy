@@ -250,6 +250,16 @@ pub fn cfg_float(
     Ok(v)
 }
 
+/// config.getfloat(key, None, minval=...): None when the option isn't given.
+pub fn cfg_float_opt(cfg: &Config, sec: &str, key: &str, minval: Option<f64>) -> PResult<Option<f64>> {
+    let v = cfg.get_opt_f64(sec, key)?;
+    if let Some(v) = v {
+        cfg.record(sec, key, Typed::Float(v));
+        opt_limit(sec, key, v, minval, None, None)?;
+    }
+    Ok(v)
+}
+
 /// config.getfloat(key, None, above=...)
 fn cfg_opt_float(cfg: &Config, sec: &str, key: &str, above: Option<f64>) -> PResult<Option<f64>> {
     let v = cfg.get_opt_f64(sec, key)?;

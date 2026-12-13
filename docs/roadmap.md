@@ -58,10 +58,9 @@ Gaps found so far on the mainline profile (compatibility.md lists the rest):
 
 - v0.14's Z input shaper (`shaper_type_z`, `shaper_freq_z`,
   `damping_ratio_z`): the step generation shapes X and Y only.
-- Sensorless homing's TMC register writes around a homing move follow
-  Klipper v0.11's `tmc.py`; v0.14 writes a different set (seen on the Pi 3B +
-  Octopus). On that printer (TMC drivers and a BLTouch) the board's object
-  ids are also numbered in another order than Klipper's.
+- The board's object ids are numbered in another order than Klipper's
+  where a rail's endstop is set up (seen on the Pi 3B + Octopus with TMC
+  drivers and a BLTouch).
 
 ## 4. The ESP32-P4
 

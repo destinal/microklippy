@@ -599,6 +599,12 @@ profile switches in the module they change (3.2). Done that way so far:
   damping ratio, up to ten pulses, and v0.14's `SET_INPUT_SHAPER` (each
   axis checked and reported in turn); the Creality profiles keep v0.11's
   definitions and `SET_INPUT_SHAPER`. Not yet: v0.14's Z shaper;
+- the TMC2208/TMC2209 drivers (`tmc`): v0.14's register fields and their
+  order (stealthChop for any `stealthchop_threshold` given, 0 included;
+  TCOOLTHRS from `coolstep_threshold`; COOLCONF), sensorless homing's
+  register changes (only TCOOLTHRS where it is 0, every changed field put
+  back as it was), and stepping on both edges as v0.14 decides it
+  (`STEPPER_STEP_BOTH_EDGE` firmware); the Creality profiles keep v0.11's;
 - `query_endstops` (the same module in v0.11 and v0.14): v0.14 names each
   endstop after its stepper section (`stepper_x`), v0.11 (the Creality
   profiles) by the axis (`x`).

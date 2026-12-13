@@ -53,6 +53,9 @@ pub struct TmcDriver {
     /// stepper.mcu_to_commanded_position(mcu_phase_offset), as of the last sync
     pub phase_offset_position: Option<f64>,
     pub step_both_edge: bool,
+    /// v0.14's TMCVirtualPinHelper._prev_state: the fields a homing move changed, with their
+    /// values before it, in the order first changed
+    pub homing_prev: Vec<(&'static str, i64)>,
 }
 
 #[derive(Default)]
@@ -197,6 +200,29 @@ impl Printer {
         f.set_field("mres", mres);
         let intpol = self.cfg.get_bool(sec, "interpolate", Some(true))?.unwrap_or(true);
         f.set_field("intpol", intpol as i64);
+        if !self.profile.creality {
+            self.tmc_fields_v014(sec, &stepper_name, &ms, mres, is_2209, &mut f)?;
+        } else {
+            self.tmc_fields_v011(sec, &stepper_name, &ms, mres, is_2209, &mut f)?;
+        }
+        let en_pwm = f.get_field("en_spreadcycle", None) == 0;
+        let pwmthrs = f.get_field("tpwmthrs", None);
+        self.tmc_push_driver(sec, &stepper_name, uart, addr, f, sense, hold, diag_pin, en_pwm, pwmthrs)
+    }
+
+    /// Klipper v0.11's tmc2208.py / tmc2209.py fields after the current and the microsteps (the
+    /// Creality profiles).
+    #[allow(clippy::too_many_arguments)]
+    fn tmc_fields_v011(
+        &mut self,
+        sec: &str,
+        stepper_name: &str,
+        ms: &str,
+        mres: i64,
+        is_2209: bool,
+        f: &mut Fields,
+    ) -> PResult<()> {
+        let stepper_name = stepper_name.to_string();
         f.set_field("pdn_disable", 1);
         f.set_field("mstep_reg_select", 1);
         f.set_field("multistep_filt", 1);
@@ -247,8 +273,108 @@ impl Printer {
             };
             f.set_field(field, v);
         }
-        let en_pwm = f.get_field("en_spreadcycle", None) == 0;
-        let pwmthrs = f.get_field("tpwmthrs", None);
+        Ok(())
+    }
+
+    /// Klipper v0.14's tmc2208.py / tmc2209.py fields after the current and the microsteps (the
+    /// mainline profile), in v0.14's order (the order the registers are written in): the
+    /// stealthChop threshold given at all (0 included) means stealthChop, TPWMTHRS 0xfffff
+    /// otherwise; TCOOLTHRS from coolstep_threshold; COOLCONF and freewheel among the
+    /// configurable fields; TPOWERDOWN after PWMCONF.
+    #[allow(clippy::too_many_arguments)]
+    fn tmc_fields_v014(
+        &mut self,
+        sec: &str,
+        stepper_name: &str,
+        ms: &str,
+        mres: i64,
+        is_2209: bool,
+        f: &mut Fields,
+    ) -> PResult<()> {
+        let tstep = |p: &Printer, velocity: f64| -> PResult<i64> {
+            if velocity <= 0. {
+                return Ok(0xfffff);
+            }
+            let rd = p.cfg.get_f64(stepper_name, "rotation_distance", None)?;
+            let fs = p.cfg.get_i64(stepper_name, "full_steps_per_rotation", Some(200))?;
+            let msteps: f64 = ms.trim().parse().unwrap_or(16.);
+            let step_dist_256 = rd / (fs as f64 * msteps) / (1 << mres) as f64;
+            Ok(((TMC_FREQUENCY * step_dist_256 / velocity + 0.5) as i64).clamp(0, 0xfffff))
+        };
+        f.set_field("mstep_reg_select", 1);
+        // TMCStealthchopHelper
+        let velocity = crate::bed_mesh::cfg_float_opt(&self.cfg, sec, "stealthchop_threshold", Some(0.))?;
+        let tpwmthrs = match velocity {
+            Some(v) => tstep(self, v)?,
+            None => 0xfffff,
+        };
+        f.set_field("tpwmthrs", tpwmthrs);
+        f.set_field("en_spreadcycle", velocity.is_none() as i64);
+        if is_2209 {
+            // TMCVcoolthrsHelper
+            let tcoolthrs = match crate::bed_mesh::cfg_float_opt(&self.cfg, sec, "coolstep_threshold", Some(0.))? {
+                Some(v) => tstep(self, v)?,
+                None => 0,
+            };
+            f.set_field("tcoolthrs", tcoolthrs);
+        }
+        let mut fields: Vec<(&str, i64)> = vec![("multistep_filt", 1), ("toff", 3), ("hstrt", 5), ("hend", 0), ("tbl", 2)];
+        if is_2209 {
+            fields.extend([("semin", 0), ("seup", 0), ("semax", 0), ("sedn", 0), ("seimin", 0)]);
+        }
+        fields.extend([
+            ("iholddelay", 8),
+            ("pwm_ofs", 36),
+            ("pwm_grad", 14),
+            ("pwm_freq", 1),
+            ("pwm_autoscale", 1),
+            ("pwm_autograd", 1),
+            ("freewheel", 0),
+            ("pwm_reg", 8),
+            ("pwm_lim", 12),
+            ("tpowerdown", 20),
+        ]);
+        if is_2209 {
+            fields.push(("sgthrs", 0));
+        }
+        for (field, def) in fields {
+            self.tmc_config_field(sec, f, field, def)?;
+        }
+        Ok(())
+    }
+
+    /// set_config_field(): driver_NAME from the config, or the default.
+    fn tmc_config_field(&self, sec: &str, f: &mut Fields, field: &str, def: i64) -> PResult<()> {
+        let opt = format!("driver_{field}");
+        let maxval = Fields::max_value(field) as i64;
+        let v = if maxval == 1 {
+            self.cfg.get_bool(sec, &opt, Some(def != 0))?.unwrap_or(def != 0) as i64
+        } else {
+            let v = self.cfg.get_i64(sec, &opt, Some(def))?;
+            if v < 0 || v > maxval {
+                return Err(format!("Option '{opt}' in section '{sec}' must have maximum of {maxval}"));
+            }
+            v
+        };
+        f.set_field(field, v);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tmc_push_driver(
+        &mut self,
+        sec: &str,
+        stepper_name: &str,
+        uart: usize,
+        addr: i64,
+        f: Fields,
+        sense: f64,
+        hold: f64,
+        diag_pin: Option<String>,
+        en_pwm: bool,
+        pwmthrs: i64,
+    ) -> PResult<()> {
+        let stepper_name = stepper_name.to_string();
         let idx = self.tmc.drivers.len();
         self.tmc.drivers.push(TmcDriver {
             stepper_name: stepper_name.clone(),
@@ -267,6 +393,7 @@ impl Printer {
             drv_status: None,
             phase_offset: None,
             phase_offset_position: None,
+            homing_prev: Vec::new(),
             step_both_edge: false,
         });
         let short = sec.split_whitespace().last().unwrap_or("").to_string();
@@ -440,7 +567,24 @@ impl Printer {
                 continue;
             };
             let mcu = self.steppers[s].mcu;
-            let sbe = self.mcus[mcu].dict.constant_f64("STEPPER_BOTH_EDGE").unwrap_or(0.) != 0.;
+            let constant = |k: &str| self.mcus[mcu].dict.constant_f64(k).unwrap_or(0.) != 0.;
+            let sbe = constant("STEPPER_BOTH_EDGE");
+            if !self.profile.creality {
+                // Klipper v0.14's MCU_stepper._build_config(): the newer firmware's
+                // STEPPER_STEP_BOTH_EDGE keeps the pulse duration, the older STEPPER_BOTH_EDGE sets
+                // it to 0, an optimised unstep is preferred to both edges
+                let (ssbe, sou) = (constant("STEPPER_STEP_BOTH_EDGE"), constant("STEPPER_OPTIMIZED_UNSTEP"));
+                let pulse = *self.steppers[s].step_pulse_duration.get_or_insert(0.000000100);
+                let want = !(pulse > 0.000000500 || (sbe && pulse > 0.000000150) || (!sbe && !ssbe) || sou);
+                if want {
+                    self.steppers[s].step_both_edge = true;
+                    self.tmc.drivers[d].step_both_edge = true;
+                    if sbe {
+                        self.steppers[s].step_pulse_duration = Some(0.);
+                    }
+                }
+                continue;
+            }
             if self.steppers[s].step_pulse_duration.is_none() {
                 self.steppers[s].step_pulse_duration = Some(0.000000100);
             }
@@ -651,7 +795,11 @@ impl Printer {
     // ---- the virtual endstop (StallGuard on the DIAG pin)
 
     /// handle_homing_move_begin / _end: StallGuard needs spreadCycle off and TCOOLTHRS set.
+    /// Klipper v0.14's on the mainline profile, v0.11's on the Creality profiles.
     pub fn tmc_homing(&mut self, d: usize, begin: bool) -> PResult<()> {
+        if !self.profile.creality {
+            return self.tmc_homing_v014(d, begin);
+        }
         let (tp, sc, tc) = if begin {
             (0, 0, 0xfffff)
         } else {
@@ -664,6 +812,49 @@ impl Printer {
         self.tmc_set_register(d, "GCONF", val, None)?;
         let tc_val = self.tmc.drivers[d].fields.set_field("tcoolthrs", tc);
         self.tmc_set_register(d, "TCOOLTHRS", tc_val, None)
+    }
+
+    /// Klipper v0.14's TMCVirtualPinHelper: at the start the fields StallGuard needs are set
+    /// (spreadCycle off with no StealthChop threshold on a TMC2209, TCOOLTHRS only where it is
+    /// 0), each changed register written once in the order first changed; at the end every
+    /// changed field is put back to its value before, the same way.
+    fn tmc_homing_v014(&mut self, d: usize, begin: bool) -> PResult<()> {
+        let mut dirty: Vec<(&'static str, u32)> = Vec::new();
+        let mut set = |x: &mut TmcDriver, field: &'static str, value: i64| {
+            let old = x.fields.get_field(field, None);
+            match x.homing_prev.iter_mut().find(|(f, _)| *f == field) {
+                Some(slot) => slot.1 = old,
+                None => x.homing_prev.push((field, old)),
+            }
+            let Some(reg) = tmc_regs::lookup_register(field) else { return };
+            let val = x.fields.set_field(field, value);
+            match dirty.iter_mut().find(|(r, _)| *r == reg) {
+                Some(slot) => slot.1 = val,
+                None => dirty.push((reg, val)),
+            }
+        };
+        let x = &mut self.tmc.drivers[d];
+        if begin {
+            // (no en_pwm_mode on these drivers: "stealthchop" must be enabled for StallGuard4)
+            set(x, "tpwmthrs", 0);
+            set(x, "en_spreadcycle", 0);
+            if x.fields.get_field("tcoolthrs", None) == 0 {
+                set(x, "tcoolthrs", 0xfffff);
+            }
+            if tmc_regs::lookup_register("thigh").is_some() {
+                set(x, "thigh", 0);
+            }
+        } else {
+            let prev = x.homing_prev.clone();
+            for (field, val) in prev {
+                set(x, field, val);
+            }
+            x.homing_prev.clear();
+        }
+        for (reg, val) in dirty {
+            self.tmc_set_register(d, reg, val, None)?;
+        }
+        Ok(())
     }
 
     pub fn tmc_status(&self, name: &str) -> Option<Value> {
