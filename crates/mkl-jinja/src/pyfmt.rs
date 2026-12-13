@@ -328,7 +328,7 @@ pub fn percent_format(fmt: &str, args: &Value) -> Result<String, String> {
                         _ => fmt_general(mag, p, conv == 'G', alt),
                     }
                 };
-                format!("{}{d}", sign(f.is_sign_negative() && !(f == 0.0 && !f.is_sign_negative())))
+                format!("{}{d}", sign(f.is_sign_negative()))
             }
             other => return Err(format!("unsupported format character '{other}'")),
         };
@@ -388,6 +388,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::approx_constant)] // a number to format, not pi
     fn percent() {
         let t = |f: &str, v: Value| percent_format(f, &v).unwrap();
         assert_eq!(t("x = %s", Value::Float(2.0)), "x = 2.0");

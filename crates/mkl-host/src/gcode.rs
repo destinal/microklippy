@@ -8,7 +8,7 @@
 // Vasiljkovic, its planArc() from Marlin), GPLv3, with Creality's changes
 // (JSON error keys, the temperature file) in the creality-k1 profile.
 
-use crate::klippy::{ExitReason, State};
+use crate::klippy::ExitReason;
 use crate::klog;
 use crate::printer::{PResult, Printer};
 use crate::toolhead::pos_mm;
@@ -31,6 +31,7 @@ pub enum Cmd {
 pub struct CmdEntry {
     pub cmd: Cmd,
     pub when_not_ready: bool,
+    #[allow(dead_code)] // as registered; HELP lists its own texts
     pub help: Option<String>,
     /// Takes NAME=VALUE parameters (not a letter-and-number command).
     pub extended: bool,
@@ -1256,8 +1257,8 @@ fn cmd_set_gcode_offset(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
             Some(0.),
             None,
         )?;
-        for i in 0..4 {
-            p.gm.last_position[i] += move_delta[i];
+        for (l, d) in p.gm.last_position.iter_mut().zip(move_delta) {
+            *l += d;
         }
         let pos = p.gm.last_position;
         p.gm_move_with_transform(pos, speed)?;
@@ -1625,16 +1626,6 @@ impl Printer {
             )?;
         }
         Ok(())
-    }
-
-    /// The state of the printer object, as gcode.py's _respond_state() names it.
-    pub fn state_name_for_status(&self) -> &'static str {
-        match self.kx.state {
-            State::Ready => "Ready",
-            State::Shutdown => "Shutdown",
-            State::Startup => "Startup",
-            State::Error => "Error",
-        }
     }
 }
 

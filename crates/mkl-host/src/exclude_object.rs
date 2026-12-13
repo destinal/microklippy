@@ -160,9 +160,7 @@ impl Printer {
         }
         let pos = self.gm_next_position();
         let e = self.exclude.as_mut().unwrap();
-        for i in 0..4 {
-            e.last_position[i] = pos[i] + e.offsets[i];
-        }
+        e.last_position = std::array::from_fn(|i| pos[i] + e.offsets[i]);
         Some(e.last_position)
     }
 
@@ -222,8 +220,8 @@ impl ExcludeObject {
     }
 
     fn ignore_move(&mut self, newpos: [Pos; 4]) {
-        for i in 0..3 {
-            self.offsets[i] = newpos[i] - self.last_position_extruded[i];
+        for ((o, n), l) in self.offsets.iter_mut().zip(newpos).zip(self.last_position_extruded).take(3) {
+            *o = n - l;
         }
         self.offsets[3] += newpos[3] - self.last_position[3];
         self.last_position = newpos;

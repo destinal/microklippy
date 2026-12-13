@@ -1182,13 +1182,13 @@ impl Printer {
         lines.push(("STEP_TICK".into(), print_ary(&st, 3)));
         lines.push(("STEP_DATA".into(), print_ary(&sd, 3)));
         lines.push(("PRES_TICK".into(), print_ary(&pt, 3)));
-        for ch in 0..4 {
+        for (ch, trig_ch) in trig.iter().enumerate() {
             let v: Vec<f64> = p.pres_res.iter().map(|s| s.ch[ch]).collect();
             let mut w = ch.to_string();
             for x in &v {
                 w.push_str(&format!(",{}", *x as i64));
             }
-            w.push_str(&format!(",{}", trig[ch]));
+            w.push_str(&format!(",{trig_ch}"));
             lines.push(("SHOW_WAVE".into(), w));
             lines.push((format!("PRES_CH{ch}"), print_ary(&v, 3)));
         }

@@ -138,10 +138,7 @@ impl Printer {
             }
             "gcode_move" => {
                 let gm = &self.gm;
-                let mut gp = [0i64; 4];
-                for i in 0..4 {
-                    gp[i] = gm.last_position[i] - gm.base_position[i];
-                }
+                let gp: [i64; 4] = std::array::from_fn(|i| gm.last_position[i] - gm.base_position[i]);
                 return Some(dict(vec![
                     ("speed_factor", Value::Float(gm.speed_factor * 60.)),
                     ("speed", Value::Float(gm.speed / gm.speed_factor)),
@@ -293,7 +290,7 @@ impl Printer {
         for n in ["gcode_move", "toolhead", "motion_report", "system_stats", "query_endstops"] {
             v.push(n.into());
         }
-        if (self.prtouch_handover() || self.cfg.has_section("probe") || self.cfg.has_section("bltouch")) {
+        if self.prtouch_handover() || self.cfg.has_section("probe") || self.cfg.has_section("bltouch") {
             v.push("probe".into());
             v.push("manual_probe".into());
         }

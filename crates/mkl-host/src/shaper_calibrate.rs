@@ -584,6 +584,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::needless_range_loop)] // the DFT's own sums
     fn rfft_matches_a_plain_dft() {
         let n = 64;
         let x: Vec<f64> = (0..n).map(|i| ((i * 7919) % 101) as f64 / 13. - 3.).collect();

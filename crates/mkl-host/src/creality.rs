@@ -126,6 +126,7 @@ pub struct FanFeedback {
     pub status: Option<[i64; 5]>,
 }
 
+#[allow(dead_code)] // name, bus and speed: kept as configured
 pub struct Eeprom {
     pub name: String,
     pub mcu: usize,

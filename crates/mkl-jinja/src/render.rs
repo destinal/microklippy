@@ -695,12 +695,12 @@ pub fn binop(op: BinOp, a: &Value, b: &Value) -> R<Value> {
             },
         },
         BinOp::Div => match num_pair(a, b) {
-            Some((_, y, _)) if y == 0.0 => Err(Error::new("ZeroDivisionError", "division by zero")),
+            Some((_, 0.0, _)) => Err(Error::new("ZeroDivisionError", "division by zero")),
             Some((x, y, _)) => Ok(Value::Float(x / y)),
             None => Err(unsupported("/", a, b)),
         },
         BinOp::FloorDiv => match num_pair(a, b) {
-            Some((_, y, _)) if y == 0.0 => Err(Error::new("ZeroDivisionError", "integer division or modulo by zero")),
+            Some((_, 0.0, _)) => Err(Error::new("ZeroDivisionError", "integer division or modulo by zero")),
             Some((_, _, true)) => {
                 let (x, y) = (a.as_int().unwrap(), b.as_int().unwrap());
                 Ok(Value::Int(
@@ -713,7 +713,7 @@ pub fn binop(op: BinOp, a: &Value, b: &Value) -> R<Value> {
         BinOp::Mod => match (a, b) {
             (Value::Str(s), args) => percent_format(s, args).map(Value::from).map_err(Error::type_err),
             _ => match num_pair(a, b) {
-                Some((_, y, _)) if y == 0.0 => Err(Error::new("ZeroDivisionError", "integer division or modulo by zero")),
+                Some((_, 0.0, _)) => Err(Error::new("ZeroDivisionError", "integer division or modulo by zero")),
                 Some((_, _, true)) => {
                     let (x, y) = (a.as_int().unwrap(), b.as_int().unwrap());
                     let r = x % y;

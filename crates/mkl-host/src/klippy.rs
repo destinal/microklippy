@@ -784,11 +784,6 @@ impl Printer {
         }
         self.kx.exit.unwrap_or(ExitReason::Exit)
     }
-
-    /// Lets time pass serving the API until an exit is requested (after an error at start-up).
-    pub fn idle_until_exit(&mut self) -> ExitReason {
-        self.main_loop()
-    }
 }
 
 fn subscription_timer(p: &mut Printer, _arg: usize, t: u64) -> u64 {

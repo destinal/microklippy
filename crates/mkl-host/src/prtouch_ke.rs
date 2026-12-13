@@ -433,8 +433,8 @@ impl Printer {
             despike: !p.c.use_adc,
         };
         let mut out_mms = Vec::new();
-        for ch in 0..4 {
-            if scores[ch] == invalid {
+        for (ch, &score) in scores.iter().enumerate() {
+            if score == invalid {
                 continue;
             }
             let r = cal::channel(&inp, ch);

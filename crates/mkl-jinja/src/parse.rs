@@ -453,7 +453,7 @@ impl P {
         }
         Ok(n)
     }
-    fn call_args(&mut self) -> Result<(Vec<Expr>, Vec<(String, Expr)>), SyntaxError> {
+    fn call_args(&mut self) -> Result<CallArgs, SyntaxError> {
         let mut args = Vec::new();
         let mut kw = Vec::new();
         while !self.eat_op(")") {
@@ -737,9 +737,14 @@ struct Builder {
     pos: usize,
 }
 
+/// A call's positional and keyword arguments.
+type CallArgs = (Vec<Expr>, Vec<(String, Expr)>);
+/// A block's nodes and the statement that ended it (keyword, rest, line).
+type Block = (Vec<Node>, Option<(String, String, usize)>);
+
 impl Builder {
     /// Nodes until one of the `ends` statements; returns it (keyword, rest, line).
-    fn block(&mut self, ends: &[&str]) -> Result<(Vec<Node>, Option<(String, String, usize)>), SyntaxError> {
+    fn block(&mut self, ends: &[&str]) -> Result<Block, SyntaxError> {
         let mut nodes = Vec::new();
         while self.pos < self.pieces.len() {
             let p = core::mem::replace(&mut self.pieces[self.pos], Piece::Text(String::new()));

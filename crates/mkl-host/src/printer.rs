@@ -87,6 +87,7 @@ pub struct Mcu {
     pub baud: u32,
     pub move_count: usize,
     /// restart_method: "command" (reset or config_reset), or by the serial line
+    #[allow(dead_code)] // as configured
     pub restart_method: String,
     pub is_shutdown: bool,
 }
@@ -222,6 +223,7 @@ pub struct TrsyncObj {
 
 pub struct HeaterObj {
     pub name: String,
+    #[allow(dead_code)] // the sensor's ADC, as configured
     pub adc: usize,
     pub pwm: usize,
     pub sensor: Thermistor,
@@ -233,14 +235,6 @@ pub struct HeaterObj {
     pub last_temp: f64,
     /// heaters.Heater's control and state (heaters.rs)
     pub ctl: crate::heaters::HeaterCtl,
-}
-
-/// fan.py's settings (the motion core keeps its state).
-pub struct FanObj {
-    pub pwm: usize,
-    pub max_power: f64,
-    pub kick_start_time: f64,
-    pub off_below: f64,
 }
 
 /// extruder.PrinterExtruder's limits and ExtruderStepper's pressure advance.
@@ -315,7 +309,6 @@ pub struct Printer {
     pub endstops: Vec<EndstopObj>,
     pub trsyncs: Vec<TrsyncObj>,
     pub heaters: Vec<HeaterObj>,
-    pub fans: Vec<FanObj>,
     pub rails: Vec<Rail>,
     pub extruder_stepper: Option<usize>,
     pub corexy: bool,
@@ -417,7 +410,6 @@ impl Printer {
             endstops: Vec::new(),
             trsyncs: Vec::new(),
             heaters: Vec::new(),
-            fans: Vec::new(),
             rails: Vec::new(),
             extruder_stepper: None,
             corexy: false,
@@ -1456,40 +1448,6 @@ impl Printer {
         Ok(self.heaters.len() - 1)
     }
 
-    fn setup_fan(&mut self, sec: &str) -> PResult<()> {
-        let max_power = self.cfg.get_f64(sec, "max_power", Some(1.))?;
-        let kick_start_time = self.cfg.get_f64(sec, "kick_start_time", Some(0.1))?;
-        let off_below = self.cfg.get_f64(sec, "off_below", Some(0.))?;
-        let cycle_time = self.cfg.get_f64(sec, "cycle_time", Some(0.010))?;
-        let hardware = self.cfg.get_bool(sec, "hardware_pwm", Some(false))?.unwrap_or(false);
-        let shutdown_speed = self.cfg.get_f64(sec, "shutdown_speed", Some(0.))?;
-        let pin = self.cfg.get_str(sec, "pin")?;
-        let pwm = self.setup_pwm(&pin)?;
-        let p = &mut self.pwms[pwm];
-        p.max_duration = 0.;
-        p.cycle_time = cycle_time;
-        p.hardware = hardware;
-        let shutdown_power = shutdown_speed.min(max_power).max(0.);
-        // setup_start_value(0., shutdown_power)
-        let (mut sv, mut shv): (f64, f64) = (0., shutdown_power);
-        if p.invert {
-            sv = 1. - sv;
-            shv = 1. - shv;
-        }
-        p.start_value = sv.clamp(0., 1.);
-        p.shutdown_value = shv.clamp(0., 1.);
-        if self.cfg.get(sec, "enable_pin").is_some() {
-            return Err("fan enable_pin is not supported yet".into());
-        }
-        self.fans.push(FanObj {
-            pwm,
-            max_power,
-            kick_start_time,
-            off_below,
-        });
-        Ok(())
-    }
-
     /// stepper.PrinterStepper(): the stepper, then its enable pin.
     fn printer_stepper(&mut self, sec: &str, axis: usize) -> PResult<usize> {
         let step = parse_pin(&self.cfg.get_str(sec, "step_pin")?, true, false)?;
@@ -2409,16 +2367,6 @@ impl Printer {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::crc32;
-
-    #[test]
-    fn crc32_is_zlibs() {
-        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
-    }
-}
-
 /// mcu.py's Common_MCU_errors: the hint after a board's shutdown reason.
 pub fn error_help(msg: &str) -> &'static str {
     const H: [(&[&str], &str); 5] = [
@@ -2449,5 +2397,15 @@ fn creality_temp_offset(t: f64) -> f64 {
         (t - vpt[2]) * (30. / (vpt[3] - vpt[2])) + 80.
     } else {
         t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crc32;
+
+    #[test]
+    fn crc32_is_zlibs() {
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
     }
 }

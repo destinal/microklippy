@@ -787,7 +787,7 @@ impl Printer {
     pub fn accel_has_valid_samples(&self, h: &QueryHelper) -> bool {
         self.client_msgs(h)
             .iter()
-            .any(|m| !m.is_empty() && !(m[0][0] > h.request_end_time || m[m.len() - 1][0] < h.request_start_time))
+            .any(|m| !(m.is_empty() || m[0][0] > h.request_end_time || m[m.len() - 1][0] < h.request_start_time))
     }
 
     /// get_samples(): the samples between the request's start and end.
@@ -995,6 +995,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::identity_op)] // the bit fields written out
     fn sample_decoding_matches_the_python() {
         // one sample: x = -1 (0x1fff 13-bit), y = 256, z = -256 with the z high bits split
         let xlow = 0xffu8;

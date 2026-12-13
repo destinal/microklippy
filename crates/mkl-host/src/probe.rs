@@ -946,7 +946,7 @@ fn cmd_probe_accuracy(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
 fn cmd_z_offset_apply_probe(p: &mut Printer, _g: &mut GCmd) -> PResult<()> {
     let offset = pos_mm(p.gm.homing_position[2]);
     // creality-k1 (Klipper v0.11): no such check
-    if offset == 0. && !(p.profile.creality && !p.profile.nebula) {
+    if offset == 0. && (!p.profile.creality || p.profile.nebula) {
         p.respond_info("Nothing to do: Z Offset is 0", true);
         return Ok(());
     }
@@ -1069,6 +1069,7 @@ impl ProbePointsHelper {
         self.use_offsets = use_offsets;
     }
 
+    #[allow(dead_code)] // for modules that move the probe themselves
     pub fn get_lift_speed(&self) -> f64 {
         self.lift_speed
     }

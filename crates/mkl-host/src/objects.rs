@@ -42,6 +42,9 @@ pub enum AdcOwner {
     TempFan(usize),
 }
 
+/// temperature_mcu's calibration points: (temperature, ADC) and an optional second one.
+pub type CalPoints = ((f64, f64), Option<(f64, f64)>);
+
 pub enum SensorKind {
     Thermistor(Thermistor),
     /// temperature_mcu: temp = base + adc * slope (set once the MCU's type is known)
@@ -51,7 +54,7 @@ pub enum SensorKind {
         mcu: usize,
         /// sensor_temperature1/sensor_adc1 and, optionally, sensor_temperature2/sensor_adc2:
         /// the user's own calibration points, which replace the chip's figures
-        points: Option<((f64, f64), Option<(f64, f64)>)>,
+        points: Option<CalPoints>,
     },
     /// temperature_host: the host computer's own sensor, a file read each second (no ADC)
     Host {
@@ -112,6 +115,7 @@ pub struct GenericFan {
 pub struct TempFan {
     pub name: String,
     pub sensor: SensorKind,
+    #[allow(dead_code)] // the sensor's ADC, as configured
     pub adc: usize,
     pub fan: usize,
     pub min_temp: f64,
@@ -165,6 +169,7 @@ pub struct FilamentSensor {
     pub pause_on_runout: bool,
     pub runout_gcode: Option<usize>,
     pub insert_gcode: Option<usize>,
+    #[allow(dead_code)] // as configured; the runout's pause is run at once
     pub pause_delay: f64,
     pub event_delay: f64,
     pub min_event_time: u64,

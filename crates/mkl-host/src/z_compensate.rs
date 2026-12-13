@@ -230,14 +230,16 @@ impl Printer {
     fn zc_temp(&mut self, heater: &str, temp: f64, wait: bool, err: f64) -> PResult<()> {
         let h = self.heater_index(heater)?;
         self.set_temperature(h, temp, false)?;
-        while wait {
+        if !wait {
+            return Ok(());
+        }
+        loop {
             let (t, target) = self.heater_get_temp(h);
             if target <= 0. || (target - t).abs() <= err {
-                break;
+                return Ok(());
             }
             self.pr_delay(0.1)?;
         }
-        Ok(())
     }
 
     /// set_step_par(): the run limits, or (load_sys) the printer's own back.

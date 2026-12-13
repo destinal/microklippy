@@ -61,7 +61,9 @@ pub fn has_magic(s: &str) -> bool {
 pub fn fnmatch(name: &str, pat: &str) -> bool {
     let n: Vec<char> = name.chars().collect();
     let p: Vec<char> = pat.chars().collect();
-    fn class(p: &[char], i: usize) -> Option<(usize, bool, Vec<(char, char)>)> {
+    /// (index after ']', negated, ranges)
+    type Class = (usize, bool, Vec<(char, char)>);
+    fn class(p: &[char], i: usize) -> Option<Class> {
         // p[i] == '['; returns (index after ']', negated, ranges)
         let mut j = i + 1;
         let neg = j < p.len() && p[j] == '!';

@@ -570,7 +570,7 @@ impl Printer {
             };
             (m(&err_fields) | m(&warn_fields), m(&err_fields))
         } else {
-            (0xffff_ffff, 0xffff_ffff & 0x2)
+            (0xffff_ffff, 0x2)
         };
         let mut cleared = 0;
         let mut count = 0;
@@ -734,6 +734,7 @@ fn cmd_set_tmc_current(p: &mut Printer, g: &mut GCmd) -> PResult<()> {
     if run.is_some() || hold.is_some() {
         let run = run.unwrap_or(prev_cur);
         let hold = hold.unwrap_or(p.tmc.drivers[d].req_hold_current);
+        #[allow(clippy::manual_range_contains)] // as tmc.py: a NaN passes
         if run < 0. || run > MAX_CURRENT || hold <= 0. || hold > MAX_CURRENT {
             return Err(format!("Error on '{}': current out of range", g.commandline));
         }

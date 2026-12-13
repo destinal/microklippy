@@ -963,10 +963,7 @@ impl MoveSplitter {
         self.z_offset = self.calc_z_offset(prev_pos);
         self.traverse_complete = false;
         self.distance_checked = 0.;
-        let mut axes_d = [0.; 4];
-        for i in 0..4 {
-            axes_d[i] = self.next_pos[i] - self.prev_pos[i];
-        }
+        let axes_d: [f64; 4] = std::array::from_fn(|i| self.next_pos[i] - self.prev_pos[i]);
         self.total_move_length = (axes_d[0] * axes_d[0] + axes_d[1] * axes_d[1] + axes_d[2] * axes_d[2]).sqrt();
         self.axis_move = axes_d.map(|d| !isclose(d, 0., 1e-09, 1e-10));
     }
@@ -979,6 +976,7 @@ impl MoveSplitter {
 
     fn set_next_move(&mut self, distance_from_prev: f64) -> PResult<()> {
         let t = distance_from_prev / self.total_move_length;
+        #[allow(clippy::manual_range_contains)] // as bed_mesh.py: a NaN passes
         if t > 1. || t < 0. {
             return Err("bed_mesh: Slice distance is negative or greater than entire move length".into());
         }

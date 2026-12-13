@@ -30,6 +30,7 @@ pub struct Macro {
 }
 
 pub struct Delayed {
+    #[allow(dead_code)] // the section's name, as configured
     pub name: String,
     pub template: usize,
     pub duration: f64,

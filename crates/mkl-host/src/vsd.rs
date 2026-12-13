@@ -109,7 +109,7 @@ fn print_refer() -> PrintRefer {
         power_loss_switch: j
             .get("power_loss")
             .and_then(|p| p.get("switch"))
-            .map(|s| crate::creality::is_truthy(s))
+            .map(crate::creality::is_truthy)
             .unwrap_or(false),
     }
 }
@@ -585,7 +585,7 @@ impl Printer {
             .filter_map(|n| {
                 let p = format!("{dname}/{n}");
                 let m = std::fs::metadata(&p).ok()?;
-                m.is_file().then(|| (n, m.len()))
+                m.is_file().then_some((n, m.len()))
             })
             .collect())
     }
@@ -1127,8 +1127,8 @@ impl Printer {
         self.set_position([x, y, mm64_to_pos(z), e], &[2]);
         self.reset_last_position();
         let speed = self.gm.speed;
-        for i in 0..3 {
-            self.gm.last_position[i] = mm64_to_pos(state_last[i]);
+        for (l, &s) in self.gm.last_position.iter_mut().zip(state_last.iter()).take(3) {
+            *l = mm64_to_pos(s);
         }
         let xy = format!("G1 X{} Y{} F3000", py_float(state_last[0]), py_float(state_last[1]));
         if ke {
