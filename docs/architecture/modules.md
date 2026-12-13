@@ -605,6 +605,13 @@ profile switches in the module they change (3.2). Done that way so far:
   register changes (only TCOOLTHRS where it is 0, every changed field put
   back as it was), and stepping on both edges as v0.14 decides it
   (`STEPPER_STEP_BOTH_EDGE` firmware); the Creality profiles keep v0.11's;
+- a rail's endstop is set up before its stepper, as v0.14's `PrinterRail`
+  does, so the board's object ids are numbered as Klipper v0.14 numbers
+  them; the Creality profiles keep v0.11's order (stepper first);
+- the heaters' PWM: v0.14's limit of 3 s on the board (`MAX_HEAT_TIME`) and
+  its refresh before then; the Creality profiles keep v0.11's 5 s. With
+  these and the TMC changes the Pi 3B + Octopus board gets the same
+  configuration as from Klipper v0.14, CRC included;
 - `query_endstops` (the same module in v0.11 and v0.14): v0.14 names each
   endstop after its stepper section (`stepper_x`), v0.11 (the Creality
   profiles) by the axis (`x`).

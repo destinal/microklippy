@@ -1513,7 +1513,11 @@ impl Printer {
         let pwm = self.setup_pwm(&heater_pin)?;
         let cycle = self.cfg.get_f64(sec, "pwm_cycle_time", Some(0.100))?;
         self.pwms[pwm].cycle_time = cycle;
-        self.pwms[pwm].max_duration = 5.0; // MAX_HEAT_TIME
+        self.pwms[pwm].max_duration = if self.profile.creality {
+            crate::heaters::MAX_HEAT_TIME
+        } else {
+            crate::heaters::MAX_HEAT_TIME_V014
+        };
         self.obj.sensor_order.push(sec.to_string());
         let temp_offset_flag = self.profile.creality && self.cfg.get_bool(sec, "temp_offset_flag", Some(false))?.unwrap_or(false);
         self.heaters.push(HeaterObj {
@@ -1605,7 +1609,13 @@ impl Printer {
         if !self.cfg.has_section(sec) {
             return Err(format!("Section '{sec}' must be specified"));
         }
-        let si = self.printer_stepper(sec, axis)?;
+        // Klipper v0.11 makes the stepper, then its endstop; v0.14's PrinterRail looks the endstop
+        // up first (the board's object ids follow that order)
+        let first = if self.profile.creality {
+            Some(self.printer_stepper(sec, axis)?)
+        } else {
+            None
+        };
         let endstop_pin = self.cfg.get_str(sec, "endstop_pin")?;
         let p = parse_pin(&endstop_pin, true, true)?;
         // probe:z_virtual_endstop: the probe's own endstop (PrinterProbe.setup_pin())
@@ -1618,6 +1628,10 @@ impl Printer {
             }
             let Some((ei, pe)) = self.probe_endstop() else {
                 return Err("Unknown pin chip name 'probe'".into());
+            };
+            let si = match first {
+                Some(s) => s,
+                None => self.printer_stepper(sec, axis)?,
             };
             return self.finish_rail(sec, si, ei, Some(pe));
         }
@@ -1638,6 +1652,10 @@ impl Printer {
             p
         };
         let ei = self.new_endstop(&p, sec.trim_start_matches("stepper_"), tmc_drv)?;
+        let si = match first {
+            Some(s) => s,
+            None => self.printer_stepper(sec, axis)?,
+        };
         let ti = self.endstops[ei].trsyncs[0];
         self.trsyncs[ti].steppers.push(si);
         self.finish_rail(sec, si, ei, None)

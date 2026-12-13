@@ -10,7 +10,10 @@ use crate::printer::{PResult, Printer};
 use mkl_config::Config;
 use mkl_time::{ms, HOST_HZ};
 
-const MAX_HEAT_TIME: f64 = 5.0;
+/// The longest a heater's PWM value stands without a refresh: Klipper v0.11's (the Creality profiles)
+/// and v0.14's.
+pub const MAX_HEAT_TIME: f64 = 5.0;
+pub const MAX_HEAT_TIME_V014: f64 = 3.0;
 const AMBIENT_TEMP: f64 = 25.;
 const PID_PARAM_BASE: f64 = 255.;
 const PID_SETTLE_DELTA: f64 = 1.;
@@ -335,7 +338,8 @@ impl Printer {
         self.verify_heater(h);
     }
 
-    /// Heater.set_pwm(): sent REPORT_TIME after the reading, again at least every 3.75 s.
+    /// Heater.set_pwm(): sent REPORT_TIME after the reading, again at least every 3.75 s (v0.11)
+    /// or every 2.099 s (v0.14).
     fn heater_set_pwm(&mut self, h: usize, read_time: f64, value: f64) {
         let value = if self.heaters[h].target <= 0. || self.shutdown.is_some() {
             0.
@@ -348,7 +352,11 @@ impl Printer {
         }
         let pwm_time = read_time + REPORT_TIME;
         let c = &mut self.heaters[h].ctl;
-        c.next_pwm_time = pwm_time + 0.75 * MAX_HEAT_TIME;
+        c.next_pwm_time = if c.creality {
+            pwm_time + 0.75 * MAX_HEAT_TIME
+        } else {
+            pwm_time + MAX_HEAT_TIME_V014 - (3. * REPORT_TIME + 0.001)
+        };
         c.last_pwm_value = value;
         if std::env::var_os("MKL_HEAT_DEBUG").is_some() {
             eprintln!(

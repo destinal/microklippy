@@ -224,6 +224,10 @@ behave like Klipper v0.14. So far:
   ratio each takes, and its `SET_INPUT_SHAPER` replies and refusals. The
   Creality profiles keep v0.11's definitions (zv, mzv and zvd are the same
   in both). v0.14's Z shaper isn't there yet.
+- **The board's configuration** is v0.14's: the object ids in its order
+  and the heaters' 3-second PWM limit, so the board gets the same
+  configuration as from Klipper v0.14 (the same CRC, on the Pi 3B +
+  Octopus).
 - **TMC drivers** follow v0.14: the registers written and their order,
   `stealthchop_threshold: 0` meaning stealthChop as in v0.14 (spreadCycle
   when the option is left out), `coolstep_threshold`, the register changes
@@ -256,6 +260,9 @@ behind it talk to it as they talk to Klipper.
 | Creality's screen | the K1C and the KE | Everything the five gates use: first-start pages, self-check, input shaping, file list, printing, pause, resume, cancel, power-loss resume |
 | Creality's network service (the one Creality Print talks to) | the K1C | Reports the print's state, layer and progress. After a Klipper service restart it once didn't reconnect; not investigated |
 | Fluidd's and Mainsail's pages on a K1 or KE, Fluidd anywhere, KlipperScreen, Creality Print starting a print, Creality's cloud | | Not tried yet. The emulated printers were kept off the internet |
+
+`objects/query` and `objects/subscribe` give the requested objects in name
+order, where Klipper keeps the request's order; the contents are the same.
 
 The `query_endstops/status` endpoint answers as Klipper's does (checked
 against Klipper v0.14 on the Pi 3B + Octopus, with `QUERY_ENDSTOPS`, M119

@@ -58,9 +58,11 @@ Gaps found so far on the mainline profile (compatibility.md lists the rest):
 
 - v0.14's Z input shaper (`shaper_type_z`, `shaper_freq_z`,
   `damping_ratio_z`): the step generation shapes X and Y only.
-- The board's object ids are numbered in another order than Klipper's
-  where a rail's endstop is set up (seen on the Pi 3B + Octopus with TMC
-  drivers and a BLTouch).
+- `objects/query` and `objects/subscribe` answer with the objects in
+  name order, not in the request's order: the JSON parser keeps no order
+  (serde_json without `preserve_order`), and turning that on would change
+  the order of every JSON object read, the Creality profiles' files
+  included.
 
 ## 4. The ESP32-P4
 
